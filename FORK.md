@@ -16,5 +16,3 @@ Tracks every file customized from [`RinDig/icm-architect`](https://github.com/Ri
 | `.upstream-sha` | Pinned upstream commit hash | Baseline for automated upstream alerts | `8bc2f56` (new) |
 | `.github/workflows/upstream-watch.yml` | Weekly GitHub Action opening an issue on new upstream commits | Alerts on useful upstream updates without blind auto-merges | `8bc2f56` (new) |
 | `FORK.md` | This manifest | Auditable rebases | `8bc2f56` (new) |
-
-> **Maintenance note:** Once all your existing original-format maps are migrated to frontmatter, consider deleting the legacy `entity:` / prose `Hits:` compatibility parser in `scripts/map_check.py` (and its hooks in `scripts/impact.py`) to keep the scripts lean.

@@ -237,10 +237,10 @@ def run_selftest() -> int:
         (leg_map / "objects" / "pay.md").write_text(
             "---\ntype: object\ncluster: billing\nuniverse: live\nstatus: verified\nentity: pay.py\n---\n\n"
             "# Pay\n\n## If you change this\n\n"
-            "- **Hits:** [Order](order.md), the nightly ledger export\n"
-            "  - `invoice.py` — regenerates PDF\n"
+            "- **Hits:** [Order](order.md)\n"
+            "  - `invoice.py`\n"
             "- **Indirect hits (runtime / hidden):** payment webhook\n"
-            "- **Does not hit:** logger.py, analytics dashboard\n",
+            "- **Does not hit:** logger.py\n",
             encoding="utf-8",
         )
         r_leg = subprocess.run(
@@ -252,10 +252,24 @@ def run_selftest() -> int:
         )
         assert r_leg.returncode == 0, r_leg.stderr
         assert "direct: 2 [invoice.py, order.py]" in r_leg.stdout, r_leg.stdout
-        assert "indirect: 2 [the nightly ledger export, payment webhook]" in r_leg.stdout, r_leg.stdout
-        assert "does_not_hit: [logger.py, analytics dashboard]" in r_leg.stdout, r_leg.stdout
+        assert "indirect: 1 [payment webhook]" in r_leg.stdout, r_leg.stdout
+        assert "does_not_hit: [logger.py]" in r_leg.stdout, r_leg.stdout
         assert "gate: unknown (missing public: — check callers manually)" in r_leg.stdout, r_leg.stdout
         assert "WARN:" in r_leg.stdout, r_leg.stdout
+
+    # 3. Legacy lines mixing file names with prose keep the prose
+    mixed = map_check.parse_legacy_impact(
+        "## If you change this\n\n"
+        "- **Hits:** `src/order.py`, the nightly ledger export\n"
+        "- **Does not hit:** `refund.py` unless the currency changes\n"
+    )
+    assert mixed["hits"] == ["src/order.py"], mixed
+    assert mixed["indirect_hits"] == ["`src/order.py`, the nightly ledger export"], mixed
+    assert mixed["does_not_hit"] == ["`refund.py` unless the currency changes"], mixed
+    plain = map_check.parse_legacy_impact(
+        "## If you change this\n\n- **Hits:** `a.py`, `b.py:12` and c.py\n"
+    )
+    assert plain["hits"] == ["a.py", "b.py", "c.py"] and not plain["indirect_hits"], plain
 
     print("selftest: PASS (map/_tools layout, multiline+comments, diff-gate, legacy-hits+unknown-gate)")
     return 0
