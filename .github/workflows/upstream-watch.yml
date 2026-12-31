@@ -49,10 +49,13 @@ jobs:
             git --git-dir=/tmp/upstream.git diff --stat "${LAST_SHA}..${LATEST_SHA}" || true
             echo '```'
             echo ""
+            echo "### Files with fork deltas (check \`FORK.md\`)"
+            echo "- \`SKILL.md\`, \`references/core.md\`, \`references/system-map.md\`, \`assets/templates/object.md\`, \`assets/templates/stage-CONTEXT.md\`, \`README.md\`"
+            echo ""
             echo "### Next steps"
             echo "1. Review the diff: https://github.com/RinDig/icm-architect/compare/${LAST_SHA:0:7}...${LATEST_SHA:0:7}"
-            echo "2. Cherry-pick any useful improvements."
-            echo "3. Update \`.upstream-sha\` to \`${LATEST_SHA}\` to silence alerts for these commits."
+            echo "2. Check \`FORK.md\` before cherry-picking changes into customized files."
+            echo "3. Update \`.upstream-sha\` and \`FORK.md\` to \`${LATEST_SHA}\` after syncing."
           } > /tmp/issue_body.md
 
       - name: Open alert issue if upstream updated

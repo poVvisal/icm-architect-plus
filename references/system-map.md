@@ -36,7 +36,7 @@ map/
 ├─ CONTEXT.md             how to walk; the universes; name collisions
 ├─ _meta/schema.md        closed node types
 ├─ _templates/            object.md, process.md
-├─ _tools/                index.py, links.py
+├─ _tools/                index.py, links.py, map_check.py, impact.py, budget.py
 ├─ objects/
 │  ├─ CONTEXT.md
 │  └─ <cluster>/          cards, plus a generated _index.md (one line per card, with its status)
@@ -66,23 +66,57 @@ One card per type, copied from `_templates/object.md`. Cluster by how an editor 
 
 **Which files earn a card**
 
-Skip tiny helpers, trivial utilities, and plain DTOs. Map only **load-bearing classes, module boundaries, and tricky files** (otherwise maintaining the map costs more than maintaining the code).
+Skip tiny helpers, trivial utilities, and plain DTOs. Map only **load-bearing classes, module boundaries, and tricky files**.
+
+**Monorepo / path convention**
+
+All card paths are **repo-root relative**. Frontmatter `path:` is the single source of truth; `anchor:` is relative to `path:` and must be YAML-quoted (e.g. `anchor: "def charge("`).
 
 **Source of truth**
 
-- Code: the type / table / module. Cite a **grep-able symbol anchor** (`path` -> `rg "{symbol_or_signature}"`). Avoid fragile raw `path:line` citations except as optional snapshot hints (`~L412`). Follow the 3-tier read rule in `core.md` (`<200` direct, `200–500` search for one symbol, `500+` grep-first mandatory). If a comment and the code disagree, the code wins and the card says so.
+- Code: store `path`, `anchor`, `public`, `depends_on`, `hits`, `indirect_hits`, `test_path`, and `last_verified` in YAML frontmatter (see `assets/templates/object.md`). New cards use frontmatter; compat mode in `map_check.py` is for unmigrated maps only.
+- `public: true` means: **exported symbol, API route, shared type, or anything used outside the module's own tests.**
+- Only `depends_on` <-> `hits` is parity-checked; `indirect_hits` is prose-only (events, DI, API routes, config/env, DB migrations) and is not parity-checked.
 - Markdown / mixed: the file that owns the fact. Cite path. If two notes disagree, pick one home and link.
+- If a comment and the code disagree, the code wins and the card says so.
 
-`status: verified` only with a date, a branch or commit (or vault revision), and anchors/citations. `stale` is allowed. A confident wrong date is not. Regenerate the cluster's `_index.md` after a batch.
+`status: verified` only with `last_verified` (updated after editing the mapped unit), a branch or commit, and a resolving `anchor`. `stale` is allowed. A confident wrong date is not. After regenerating `_index.md`, re-run `python -I _tools/map_check.py` (writes `map/check.md`; pass `--strict` to fail on legacy prose-edge cards).
 
-**Class-to-class impact**
+## Per-stack smallest check
 
-- Record **Depends on (reads / calls)** alongside **If you change this** (**Hits** / **Indirect hits** / **Does not hit**). First-order only.
-- **Reverse-edge parity:** if `ClassA` lists `ClassB` under `Depends on`, `ClassB` must list `ClassA` under `Hits`.
-- **Indirect hits:** list what `rg` cannot see—event listeners, dependency injection, API routes, config keys, env vars, DB schema/migrations.
-- **Public vs. private gate:** editing a private helper rarely ripples outward; run full blast-radius reads only when a public signature, return type, state shape, or side effect changes.
-- **Does not hit:** name the obvious next noun that is the *wrong* one.
-- **Smallest check:** record the fastest targeted command (`pytest path::test`, `tsc --noEmit`, or module lint) to run after editing this unit.
+Cards store only `test_path:` in frontmatter. Pair it with the stack's fastest targeted command:
+
+| Stack | Smallest check |
+|---|---|
+| pytest | `pytest <test_path>::<test_name> -q` |
+| vitest / jest | `npx vitest run <test_path> -t "<name>"` |
+| tsc | `npx tsc --noEmit -p tsconfig.json` |
+| go | `go test ./pkg/... -run <TestName>` |
+| cargo | `cargo test <module>::<test_name>` |
+| ruff / eslint | `ruff check <path>` / `npx eslint <path>` |
+
+## Bootstrap mode (large repos)
+
+For repos too large to map in one pass:
+1. Walk directories top-down; skip generated, vendored, and migration files (reuse `keep-out.txt`).
+2. Map load-bearing files first (entry points, public boundaries, >200-line modules).
+3. Batch up to **N cards per pass** (default `N = 10`) or stop at the ~8,000-token step budget.
+4. Log progress in `scratch/map-progress.md` (`done / pending / skipped` per directory). This is a **working log, not a catalog** — it may be gitignored.
+
+## Frontmatter query cheat-sheet
+
+```bash
+# Who depends on X (reverse lookup)
+rg -l "depends_on:.*X" --glob '*.md'
+# What X depends on
+rg -n "^depends_on:" <card.md>
+# Public surfaces
+rg -l "^public: true" --glob '*.md'
+# Unverified cards
+rg -L "^last_verified:" --glob '*.md'
+# Cards with tests
+rg -l "^test_path: ".+"" --glob '*.md'
+```
 
 Re-verify load-bearing claims against source before calling the slice done. Do not paste an audit report into a card.
 
@@ -94,7 +128,7 @@ Each process card: Input → Movement → Output; numbered steps with citations;
 
 ### 4 — Change-impact index
 
-`effects/CONTEXT.md` is a catalog: "if you are changing X, open these cards." Add this one-line rule at the top: *Before editing any file, open the target card's Hits and Indirect hits, run its `rg` grep check (skipping vendor/generated dirs), and read only matching slices in callers when a public contract changes.* It does not copy waterfalls. If the index and a card disagree, fix the card.
+`effects/CONTEXT.md` is a catalog: "if you are changing X, open these cards." It does not copy waterfalls. If the index and a card disagree, fix the card.
 
 Then walk it backwards. The index answers "I am changing X, what inside the tree moves." It does not answer "what outside the tree points in." Ask the owner (configs, issue trackers, agents, scheduled jobs) for absolute paths into the subject, and record each one on the card it lands on. These consumers break silently: nothing in the tree references them, so no card names them until you go looking.
 
@@ -104,14 +138,12 @@ After the first fill, check the load-bearing claims again (especially Hits / Doe
 
 ## Object card (required sections)
 
-1. One sentence: product name and code/file name if they differ
-2. Why this shape: the load-bearing why, not a field tour
-3. Shape: keys, constraints, or owning files, with grep-able symbol anchor (`path` -> `rg "..."`)
-4. Depends on (reads / calls) and Connected to (`owns` / `owned-by` / `joins` / `looks-like-but-is-not`)
-5. If you change this: Hits / Indirect hits / Does not hit (with public-vs-private note)
-6. Grep check before editing (`rg -n ...`) and Smallest check after editing (targeted test/typecheck/lint)
-7. Surfaces: who reads/writes (apps, agents, people, none)
-8. See: the source file; at most one as-built page
+1. Frontmatter: `path`, YAML-quoted `anchor`, `public`, `depends_on`, `hits`, `indirect_hits`, `test_path`, `last_verified`
+2. One sentence: product name and code/file name if they differ
+3. Why this shape: the load-bearing why, not a field tour
+4. Connected to: owns / owned-by / joins / looks-like-but-is-not
+5. Surfaces: who reads/writes (apps, agents, people, none)
+6. See: the source file; at most one as-built page
 
 ## Walk test (this form)
 

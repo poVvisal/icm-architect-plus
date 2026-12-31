@@ -73,12 +73,19 @@ A step's full context (entry file, contract, references, inputs) should stay und
 
 ## Reading code files (3-tier rule)
 
-Never dump large files into context to find one function. Prefer `rg` (ripgrep) over plain `grep`—it respects `.gitignore` automatically and skips `node_modules/`, `dist/`, `build/`, lockfiles, and generated bundles. Fall back to `grep` only when `rg` is unavailable.
+Never dump large files into context to find one function. Prefer `rg` (ripgrep) over plain `grep`—it respects `.gitignore` automatically and skips `node_modules/`, `dist/`, `build/`, `.git/`, and lockfiles (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `Cargo.lock`, `poetry.lock`). When falling back to `grep`, pass equivalent `--exclude-dir` / `--exclude` flags.
 
 | File size | Rule |
 |---|---|
 | **Under ~200 lines** | Read directly. Do not waste a tool call searching a tiny file. |
-| **200–500 lines** | Search by symbol with `rg` if you only need one method; reading whole is fine during a full refactor. |
+| **200–500 lines** | Search by symbol with `rg` when you only need one method; reading whole is fine during a full refactor. |
 | **500+ lines** (incl. 1,000+ monoliths) | **Grep-first mandatory.** Run `rg -n` for the class, function, or section anchor, then read only that line window plus its imports and callers. |
 
-Cite **grep-able symbol anchors** (`path` → `rg` `class InvoiceService` / `def charge(`) instead of hardcoded line numbers; `:line` shifts on every edit and may only be added as an optional hint (`~L412`).
+**Escape hatch:** If a cohesive file or declarative config/schema over 500 lines fits inside the step's ~8,000-token budget, reading it whole is allowed.
+
+**Imports discovery one-liner:**
+```bash
+rg -n "^(import|from|use|require|#include)" <file>
+```
+
+**Symbol anchors:** Cite grep-able symbol anchors (`anchor: "class InvoiceService"` or `anchor: "def charge("`, always YAML-quoted in frontmatter) instead of fragile hardcoded line numbers; `:line` shifts on every edit and is only ever an optional snapshot hint (`~L412`).

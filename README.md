@@ -2,21 +2,18 @@
 
 A customized fork of [`RinDig/icm-architect`](https://github.com/RinDig/icm-architect) tuned for real-world codebases and token-efficient agentic workflows.
 
-It builds and restructures **ICM (Interpretable Context Methodology)** workspaces—where folder structure handles orchestration, hierarchy scopes context, and plain Markdown files hold state—while adding **grep-first reading**, **symbol anchors**, and **class-to-class impact tracking**.
+It builds and restructures **ICM (Interpretable Context Methodology)** workspaces—where folder structure handles orchestration, hierarchy scopes context, and plain Markdown files hold state—while adding **grep-first reading**, **machine-queryable frontmatter graphs**, and **automated impact/parity checks**.
 
 It follows the open [Agent Skills](https://agentskills.io) format, so it works in Codex, Gemini CLI, Hermes Agent, Claude Code, Cursor, GitHub Copilot, and any agent that reads `SKILL.md`.
 
 ## What's improved in `cm-architect-plus`
 
-- **3-tier file read rule** (`SKILL.md`, `references/core.md`):
-  - `< ~200 lines`: read directly.
-  - `200–500 lines`: search by symbol with `rg` when you only need one method.
-  - `500+ lines` (including 1,000+ monoliths): **grep-first mandatory**—locate by symbol, then read only the matching slice plus imports.
-- **`rg` (ripgrep) default**: prefers `rg` over plain `grep` so searches automatically respect `.gitignore` and skip `node_modules/`, `dist/`, `build/`, and lockfiles (with `grep` fallback).
-- **Grep-able symbol anchors** (`assets/templates/object.md`, `references/system-map.md`): replaces fragile `path:line` citations with `path -> rg "symbol_or_signature"` (optional `~L<line>` hint only).
-- **Class-to-class impact tracking**: adds `Depends on`, `Indirect hits` (events, DI, API routes, config/env, DB migrations), reverse-edge parity, and a **public vs. private change gate**.
-- **Smallest check after editing**: each code card records the fastest targeted test, typecheck, or lint command.
-- **Load-bearing cards only**: skips trivial helpers and DTOs so the map stays small and easy to maintain.
+- **Pure invariants + separate code-reading rules** (`SKILL.md`, `references/core.md`): keeps the ten invariants clean with a one-line pointer to the current 3-tier read rule in `references/core.md` (including an escape hatch for cohesive large files, `rg` defaults with safe excludes, and an imports discovery one-liner).
+- **Frontmatter graph on object cards** (`assets/templates/object.md`): stores `path`, YAML-quoted `anchor`, `public`, `depends_on`, `hits`, `indirect_hits`, `test_path`, and `last_verified` in YAML frontmatter (one home per fact; body prose is strictly for the *why*).
+- **Automated validation (`scripts/map_check.py`)**: checks card `path:` existence, `anchor:` resolution, edge resolution, strict `depends_on` <-> `hits` reverse-edge parity, optional `--strict` mode for legacy prose cards, `--stale-days 90` and missing `test_path` warnings, and `--selftest`. Writes `check.md` on disk.
+- **Impact query (`scripts/impact.py`)**: queries direct hits, indirect hits, public gate (with optional `--diff <unified-diff-file|->` anchor-overlap check), and `test_path` by path or symbol.
+- **Token budget estimator (`scripts/budget.py`)**: estimates `CONTEXT.md` + `## Inputs` + `## References` with ROOT safety (`~N tokens (heuristic — code may run higher)`).
+- **Workflow & rebase clarity** (`references/system-map.md`, `assets/templates/stage-CONTEXT.md`, `FORK.md`): per-stack smallest-check table, Bootstrap mode, `## Audit a change` recipe, frontmatter query cheat-sheet, handoff stop gate, and upstream delta manifest.
 
 ## Install
 
@@ -31,38 +28,20 @@ Keep the folder named `cm-architect-plus` (a skill's `name` must match its folde
 | Claude apps | Zip the folder (folder itself as zip root) and upload under Customize → Skills |
 | Cursor, GitHub Copilot, others | That client's skills folder |
 
-Then ask your agent to `"ICM this"`, `"structure this for agents"`, or `"map this repo"`.
-
 ## Stay alerted when upstream updates
 
-This repo includes a GitHub Actions workflow (`.github/workflows/upstream-watch.yml`) that checks [`https://github.com/RinDig/icm-architect.git`](https://github.com/RinDig/icm-architect.git) **every Monday at 02:00 UTC** (or whenever you trigger it manually from the **Actions** tab).
+`.github/workflows/upstream-watch.yml` checks [`https://github.com/RinDig/icm-architect.git`](https://github.com/RinDig/icm-architect.git) **every Monday at 02:00 UTC** (or on manual run). Whenever upstream moves past `.upstream-sha` (`8bc2f56`), it opens a GitHub Issue with the commits, diff stat, and a reminder to check [`FORK.md`](FORK.md) before cherry-picking.
 
-- It compares upstream `main` against `.upstream-sha` (currently seeded to `8bc2f56`).
-- Whenever new commits appear, it automatically opens a **GitHub Issue** listing the commits and changed files so you can review and cherry-pick anything useful.
-- To enable it after pushing to GitHub, go to **Settings → Actions → General → Workflow permissions** and select **Read and write permissions** (needed to open issues).
-
-### Manual upstream check (local)
-
-```bash
-git remote add upstream https://github.com/RinDig/icm-architect.git
-git fetch upstream
-git log --oneline $(cat .upstream-sha)..upstream/main
-```
-
-After reviewing/merging useful changes, update `.upstream-sha`:
-
-```bash
-git rev-parse upstream/main > .upstream-sha
-```
+To enable issue creation after pushing to GitHub: **Settings → Actions → General → Workflow permissions → Read and write permissions**.
 
 ## What's inside
 
-- `SKILL.md`: the method and invariants (load first).
-- `references/`: detailed guides (`core.md`, `forms.md`, `system-map.md`, `bundle-from-sources.md`).
-- `assets/templates/`: blank starters copied into new workspaces.
-- `scripts/`: optional standard-library Python 3 utilities (`index.py`, `links.py`, `quotes.py`, `viz.py`).
-- `.github/workflows/upstream-watch.yml`: weekly upstream commit watcher that opens a GitHub Issue.
-- `.upstream-sha`: last synced commit hash from `RinDig/icm-architect`.
+- `SKILL.md`: core method, invariants, and `Audit a change` recipe.
+- `references/`: `core.md`, `forms.md`, `system-map.md`, `bundle-from-sources.md`.
+- `assets/templates/`: starter templates copied into workspaces.
+- `scripts/`: standard-library Python 3 (`index.py`, `links.py`, `quotes.py`, `viz.py`, `map_check.py`, `impact.py`, `budget.py`).
+- `FORK.md`: delta manifest with last synced upstream SHA.
+- `.github/workflows/upstream-watch.yml` & `.upstream-sha`: weekly upstream commit watcher.
 
 ---
 

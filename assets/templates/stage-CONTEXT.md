@@ -17,8 +17,10 @@ Do NOT load: {anything an eager agent would wrongly pull in: other stages' refer
 
 ## Outputs
 - `{artifact}.md` -> `output/`
+- Handoff budget (optional): {e.g., under ~1,500 tokens — state only what the next stage needs}
+- Exclude: {raw dumps, full transcripts, prior drafts, or working scratch — keep those in `scratch/` or link to source}
 
 {For a shelf of notes instead of a stage: the notes this folder holds and the sections each must carry, from `_meta/schema.md`.}
 
 ## Check
-{Who or what checks, as one concrete act: a person reads it aloud / `_tools/{script}.py` confirms the totals / a small model answers {question}. A check that isn't a person writes `check.md` beside the output, first line `pass` or `fail: <why>`. Edit the output in place; the next stage reads whatever is here.}
+{Who or what checks, as one concrete act: a person reads it aloud / `_tools/{script}.py` confirms the totals / a small model answers {question}. A check that isn't a person writes `check.md` beside the output, first line `pass` or `fail: <why>`. Edit the output in place; the next stage reads whatever is here. If `check.md` says `fail`, do not hand off — record the fail in `scratch/map-progress.md` (or the stage log).}
