@@ -237,10 +237,10 @@ def run_selftest() -> int:
         (leg_map / "objects" / "pay.md").write_text(
             "---\ntype: object\ncluster: billing\nuniverse: live\nstatus: verified\nentity: pay.py\n---\n\n"
             "# Pay\n\n## If you change this\n\n"
-            "- **Hits:** [Order](order.md)\n"
-            "  - `invoice.py`\n"
+            "- **Hits:** [Order](order.md), the nightly ledger export\n"
+            "  - `invoice.py` — regenerates PDF\n"
             "- **Indirect hits (runtime / hidden):** payment webhook\n"
-            "- **Does not hit:** logger.py\n",
+            "- **Does not hit:** logger.py, analytics dashboard\n",
             encoding="utf-8",
         )
         r_leg = subprocess.run(
@@ -252,8 +252,8 @@ def run_selftest() -> int:
         )
         assert r_leg.returncode == 0, r_leg.stderr
         assert "direct: 2 [invoice.py, order.py]" in r_leg.stdout, r_leg.stdout
-        assert "indirect: 1 [payment webhook]" in r_leg.stdout, r_leg.stdout
-        assert "does_not_hit: [logger.py]" in r_leg.stdout, r_leg.stdout
+        assert "indirect: 2 [the nightly ledger export, payment webhook]" in r_leg.stdout, r_leg.stdout
+        assert "does_not_hit: [logger.py, analytics dashboard]" in r_leg.stdout, r_leg.stdout
         assert "gate: unknown (missing public: — check callers manually)" in r_leg.stdout, r_leg.stdout
         assert "WARN:" in r_leg.stdout, r_leg.stdout
 

@@ -125,7 +125,7 @@ rg -U '^depends_on:.*(\n[ \t]*-[ \t].*)*' <card.md>
 # Public surfaces
 rg -l '^public: true' map/objects/ --glob '*.md'
 # Unverified cards
-rg --files-without-match '^last_verified:' map/objects/ --glob '*.md'
+rg --files-without-match '^last_verified:' map/objects/ --glob '*.md' --glob '!_index.md' --glob '!CONTEXT.md'
 # Cards with tests
 rg -l '^test_path: \x22?[^\x22 #]' map/objects/ --glob '*.md'
 ```

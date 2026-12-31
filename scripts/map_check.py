@@ -206,64 +206,116 @@ def _is_placeholder_or_empty(val: str) -> bool:
     return s.lower() in LEGACY_EMPTY_VALUES
 
 
+def _split_legacy_clauses(text: str):
+    """Split on top-level `,` or `;` while respecting backticks, brackets, and parentheses."""
+    clauses = []
+    buf = []
+    in_tick = False
+    paren_depth = 0
+    bracket_depth = 0
+    for ch in text:
+        if ch == "`":
+            in_tick = not in_tick
+            buf.append(ch)
+        elif not in_tick and ch == "(":
+            paren_depth += 1
+            buf.append(ch)
+        elif not in_tick and ch == ")" and paren_depth > 0:
+            paren_depth -= 1
+            buf.append(ch)
+        elif not in_tick and ch == "[":
+            bracket_depth += 1
+            buf.append(ch)
+        elif not in_tick and ch == "]" and bracket_depth > 0:
+            bracket_depth -= 1
+            buf.append(ch)
+        elif not in_tick and paren_depth == 0 and bracket_depth == 0 and ch in ",;":
+            part = "".join(buf).strip()
+            if part:
+                clauses.append(part)
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        clauses.append(tail)
+    return clauses
+
+
 def _extract_legacy_items(raw_val: str, card_path: Path = None, card_targets_by_path: dict = None):
-    """Extract targets from a legacy prose line (links, backticks, file paths, or fallback prose)."""
+    """Return `(targets, prose_extras)` from comma/semicolon clauses on a legacy prose line."""
     text = raw_val.strip()
     if _is_placeholder_or_empty(text):
-        return []
+        return [], []
 
-    items = []
-    seen = set()
+    targets = []
+    prose_extras = []
+    seen_targets = set()
+    seen_prose = set()
 
-    def add(item: str):
+    def add_target(item: str):
         item = item.strip()
         if not item or _is_placeholder_or_empty(item):
             return
-        if item not in seen:
-            seen.add(item)
-            items.append(item)
+        if item not in seen_targets:
+            seen_targets.add(item)
+            targets.append(item)
 
-    # 1. Markdown links [label](target) — resolve card links to their path/entity when possible
-    rem = text
-    for lm in re.finditer(r"\[[^\]]*\]\((<[^>]+>|[^)\s]+)\)", text):
-        target = lm.group(1).strip("<>")
-        if target.startswith(("http://", "https://", "#")):
+    def add_prose(item: str):
+        item = item.strip()
+        if not item or _is_placeholder_or_empty(item):
+            return
+        if item not in seen_prose:
+            seen_prose.add(item)
+            prose_extras.append(item)
+
+    for clause in _split_legacy_clauses(text):
+        if _is_placeholder_or_empty(clause):
             continue
-        target_no_frag = target.split("#", 1)[0]
-        if not target_no_frag:
-            continue
-        resolved_target = target_no_frag
-        if card_path is not None and card_targets_by_path:
-            try:
-                cand = (card_path.parent / target_no_frag).resolve()
-                if cand in card_targets_by_path:
-                    resolved_target = card_targets_by_path[cand]
-            except OSError:
-                pass
-        add(resolved_target)
-        rem = rem.replace(lm.group(0), " ")
+        clause_targets = []
 
-    # 2. Backticked tokens (`order.py`, `src/order.py:42`)
-    for bm in re.finditer(r"`([^`]+)`", rem):
-        tok = bm.group(1).strip()
-        tok = re.sub(r":\d+$", "", tok)
-        add(tok)
-        rem = rem.replace(bm.group(0), " ")
+        # 1. Markdown links [label](target) — resolve card links to their path/entity when possible
+        rem = clause
+        for lm in re.finditer(r"\[[^\]]*\]\((<[^>]+>|[^)\s]+)\)", clause):
+            target = lm.group(1).strip("<>")
+            if target.startswith(("http://", "https://", "#")):
+                continue
+            target_no_frag = target.split("#", 1)[0]
+            if not target_no_frag:
+                continue
+            resolved_target = target_no_frag
+            if card_path is not None and card_targets_by_path:
+                try:
+                    cand = (card_path.parent / target_no_frag).resolve()
+                    if cand in card_targets_by_path:
+                        resolved_target = card_targets_by_path[cand]
+                except OSError:
+                    pass
+            clause_targets.append(resolved_target)
+            rem = rem.replace(lm.group(0), " ")
 
-    # 3. File-like tokens (e.g. order.py, src/billing.ts) from remaining text
-    for fm_tok in FILE_TOKEN_RE.finditer(rem):
-        tok = fm_tok.group(1)
-        if tok.lower() in LEGACY_IGNORE_TOKENS:
-            continue
-        add(tok)
+        # 2. Backticked tokens (`order.py`, `src/order.py:42`)
+        for bm in re.finditer(r"`([^`]+)`", rem):
+            tok = bm.group(1).strip()
+            tok = re.sub(r":\d+$", "", tok)
+            if tok and not _is_placeholder_or_empty(tok):
+                clause_targets.append(tok)
+            rem = rem.replace(bm.group(0), " ")
 
-    # 4. Fallback to trimmed prose so non-file hits/decoys are never silently dropped
-    if not items:
-        parts = [p.strip() for p in re.split(r"\s*[;,]\s*", text) if p.strip()]
-        for part in parts:
-            add(part)
+        # 3. File-like tokens (e.g. order.py, src/billing.ts) from remaining text
+        for fm_tok in FILE_TOKEN_RE.finditer(rem):
+            tok = fm_tok.group(1)
+            if tok.lower() in LEGACY_IGNORE_TOKENS:
+                continue
+            clause_targets.append(tok)
 
-    return items
+        if clause_targets:
+            for t in clause_targets:
+                add_target(t)
+        else:
+            add_prose(clause)
+
+    return targets, prose_extras
 
 
 def parse_legacy_impact(body: str, card_path: Path = None, card_targets_by_path: dict = None):
@@ -276,6 +328,13 @@ def parse_legacy_impact(body: str, card_path: Path = None, card_targets_by_path:
             if v not in seen[field]:
                 seen[field].add(v)
                 result[field].append(v)
+
+    def add_extracted(field: str, raw_val: str):
+        targets, prose_extras = _extract_legacy_items(raw_val, card_path, card_targets_by_path)
+        add_all(field, targets)
+        if prose_extras:
+            prose_dest = "indirect_hits" if field == "hits" else field
+            add_all(prose_dest, prose_extras)
 
     in_fence = False
     section_field = None
@@ -315,18 +374,17 @@ def parse_legacy_impact(body: str, card_path: Path = None, card_targets_by_path:
             else:
                 active_field = "hits"
             field_indent = len(lm.group(1))
-            val = lm.group("val")
-            add_all(active_field, _extract_legacy_items(val, card_path, card_targets_by_path))
+            add_extracted(active_field, lm.group("val"))
             continue
 
         sub_m = re.match(r"^(\s*)[-*]\s+(.*)$", line)
         if sub_m:
             indent = len(sub_m.group(1))
             if active_field is not None and indent > field_indent:
-                add_all(active_field, _extract_legacy_items(sub_m.group(2), card_path, card_targets_by_path))
+                add_extracted(active_field, sub_m.group(2))
                 continue
             if section_field is not None:
-                add_all(section_field, _extract_legacy_items(sub_m.group(2), card_path, card_targets_by_path))
+                add_extracted(section_field, sub_m.group(2))
                 continue
             active_field = None
             field_indent = -1
