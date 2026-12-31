@@ -20,7 +20,10 @@ assets/templates/ and generated _index.md / check.md):
      existing uncarded file (e.g. a DTO or helper) emits a warning, not a failure.
   6. Static imports in supported source files (.py, .js/.ts, .rs, .c/.cpp) that resolve to
      another carded file MUST appear in `depends_on:` (fails if omitted, preventing false
-     `direct: 0` results).
+     `direct: 0` results). Unsupported file extensions and unresolvable import styles
+     (JS/TS `@/` or `~/` path aliases, dynamic `import()`/`require()`, Python `importlib`/
+     `__import__` or syntax-error fallback, Rust `use super::`/`self::`) emit per-card
+     warnings plus a one-line `unverified:` summary in stdout and `check.md`.
   7. `last_verified:` older than `--stale-days` (default 90) and unresolvable `test_path:`
      emit warnings (not failures).
   8. Legacy cards (`entity:`, prose `## Depends on`, or prose `**Hits:**` / `**Does not hit:**`)
@@ -72,6 +75,10 @@ JS_IMPORT_RE = re.compile(
     r"""(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|"""
     r"""(?:require|import)\s*\(\s*['"]([^'"]+)['"]\s*\)"""
 )
+JS_DYNAMIC_IMPORT_RE = re.compile(
+    r"""(?<![.\w])(?:require|import)\s*\(\s*(?!['"\s]*\))(?!['"])"""
+)
+RUST_REL_USE_RE = re.compile(r"\buse\s+(?:super|self)::")
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -379,16 +386,25 @@ def is_within_root(target: Path, root: Path) -> bool:
         return False
 
 
-def find_imported_card_targets(target_abs: Path, target_rel: str, repo_root: Path, known_targets: set):
-    """Return `(sorted_imported_targets, checked_bool)` for static imports matching carded files."""
+def inspect_imported_card_targets(target_abs: Path, target_rel: str, repo_root: Path, known_targets: set):
+    """Return `(sorted_imported_targets, checked_bool, unverified_reasons)` for static imports."""
+    if not target_abs.is_file():
+        return [], False, []
+
     ext = target_abs.suffix.lower()
-    if ext not in IMPORT_CHECK_EXTS or not target_abs.is_file():
-        return [], False
+    if ext not in IMPORT_CHECK_EXTS:
+        reason = f"unsupported extension '{ext}'" if ext else "no file extension"
+        return [], False, [reason]
 
     root_res = repo_root.resolve()
     norm_to_key = {k.replace("\\", "/"): k for k in known_targets}
     norm_self = target_rel.replace("\\", "/")
     found = set()
+    unverified = []
+
+    def note_unverified(reason: str):
+        if reason not in unverified:
+            unverified.append(reason)
 
     def try_file(cand: Path):
         try:
@@ -402,7 +418,7 @@ def find_imported_card_targets(target_abs: Path, target_rel: str, repo_root: Pat
     try:
         source = target_abs.read_text(encoding="utf-8", errors="ignore")
     except OSError:
-        return [], False
+        return [], False, ["unreadable source file"]
 
     if ext == ".py":
         search_bases = [root_res, target_abs.parent.resolve()]
@@ -447,7 +463,14 @@ def find_imported_card_targets(target_abs: Path, target_rel: str, repo_root: Pat
                         for alias in node.names:
                             if alias.name != "*":
                                 try_py_mod(b, mod_parts + [alias.name])
+                elif isinstance(node, ast.Call):
+                    fn = node.func
+                    if (isinstance(fn, ast.Name) and fn.id == "__import__") or (
+                        isinstance(fn, ast.Attribute) and fn.attr == "import_module"
+                    ):
+                        note_unverified("dynamic import (importlib/__import__)")
         except SyntaxError:
+            note_unverified("Python syntax error (regex import fallback)")
             for m in re.finditer(r"^\s*(?:from\s+([A-Za-z0-9_.]+)\s+import|import\s+([A-Za-z0-9_.]+))", source, re.M):
                 raw = (m.group(1) or m.group(2) or "").lstrip(".")
                 parts = [x for x in raw.split(".") if x]
@@ -458,9 +481,14 @@ def find_imported_card_targets(target_abs: Path, target_rel: str, repo_root: Pat
         # Strip block and line comments before scanning imports
         cleaned = re.sub(r"/\*.*?\*/", " ", source, flags=re.S)
         cleaned = re.sub(r"//[^\n]*", "", cleaned)
+        alias_specs = []
         for m in JS_IMPORT_RE.finditer(cleaned):
             spec = m.group(1) or m.group(2) or ""
             if not spec:
+                continue
+            if spec.startswith(("@/", "~/")):
+                if spec not in alias_specs:
+                    alias_specs.append(spec)
                 continue
             cand_bases = [target_abs.parent] if spec.startswith(".") else [root_res, root_res / "src"]
             specs = [spec]
@@ -476,6 +504,12 @@ def find_imported_card_targets(target_abs: Path, target_rel: str, repo_root: Pat
                     for e in JS_EXTS:
                         try_file(Path(str(p) + e))
                         try_file(p / f"index{e}")
+        if alias_specs:
+            sample = ", ".join(alias_specs[:2])
+            suffix = ", ..." if len(alias_specs) > 2 else ""
+            note_unverified(f"JS/TS path-alias import ({sample}{suffix})")
+        if JS_DYNAMIC_IMPORT_RE.search(cleaned):
+            note_unverified("dynamic import()/require()")
 
     elif ext == ".rs":
         cleaned = re.sub(r"/\*.*?\*/", " ", source, flags=re.S)
@@ -490,6 +524,8 @@ def find_imported_card_targets(target_abs: Path, target_rel: str, repo_root: Pat
                 p = (root_res / "src").joinpath(*parts[:end])
                 try_file(p.with_suffix(".rs"))
                 try_file(p / "mod.rs")
+        if RUST_REL_USE_RE.search(cleaned):
+            note_unverified("Rust relative use (super::/self::)")
 
     elif ext in {".c", ".h", ".cpp", ".hpp"}:
         for m in re.finditer(r'^\s*#include\s+"([^"]+)"', source, re.M):
@@ -497,7 +533,13 @@ def find_imported_card_targets(target_abs: Path, target_rel: str, repo_root: Pat
             try_file(target_abs.parent / inc)
             try_file(root_res / inc)
 
-    return sorted(found), True
+    return sorted(found), True, unverified
+
+
+def find_imported_card_targets(target_abs: Path, target_rel: str, repo_root: Path, known_targets: set):
+    """Return `(sorted_imported_targets, checked_bool)` for static imports matching carded files."""
+    found, checked, _ = inspect_imported_card_targets(target_abs, target_rel, repo_root, known_targets)
+    return found, checked
 
 
 def anchor_matches_in_file(anchor: str, target_file: Path) -> bool:
@@ -678,6 +720,7 @@ def check_map(
 
     # Resolve every `depends_on:` link and compare real imports against `depends_on:`
     known_targets = set(cards_by_target.keys())
+    unverified_cards = []
     for rel_card, target_rel, target_abs, depends in parsed:
         for dep in depends:
             dep_abs = repo_root / dep
@@ -689,11 +732,29 @@ def check_map(
                 )
 
         if target_abs.is_file():
-            imported_targets, _ = find_imported_card_targets(target_abs, target_rel, repo_root, known_targets)
+            imported_targets, _, unverified = inspect_imported_card_targets(
+                target_abs, target_rel, repo_root, known_targets
+            )
+            if unverified:
+                reason_str = "; ".join(unverified)
+                warnings.append(f"{rel_card}: could not fully verify imports ({reason_str})")
+                unverified_cards.append((rel_card, unverified))
             declared_norm = {d.replace("\\", "/") for d in depends}
             for imp in imported_targets:
                 if imp.replace("\\", "/") not in declared_norm:
                     errors.append(f"{rel_card}: imports carded file '{imp}' not listed in depends_on")
+
+    unverified_summary = ""
+    if unverified_cards:
+        reasons_seen = []
+        for _, reasons in unverified_cards:
+            for r in reasons:
+                if r not in reasons_seen:
+                    reasons_seen.append(r)
+        unverified_summary = (
+            f"unverified: {len(unverified_cards)} card(s) had unchecked imports "
+            f"({'; '.join(reasons_seen)})"
+        )
 
     if write_check and map_dir.is_dir():
         check_file = map_dir / "check.md"
@@ -701,10 +762,14 @@ def check_map(
             lines = [f"fail: {errors[0]}", ""]
             lines += [f"- ERROR: {e}" for e in errors]
             lines += [f"- WARN: {w}" for w in warnings]
+            if unverified_summary:
+                lines += ["", unverified_summary]
             check_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
         else:
             lines = ["pass", ""]
             lines += [f"- WARN: {w}" for w in warnings]
+            if unverified_summary:
+                lines += ["", unverified_summary]
             check_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     return errors, warnings
@@ -827,7 +892,45 @@ def run_selftest() -> int:
         clean = parse_legacy_impact("## If you change this\n\n- **Hits:** `a.py`, `b.py:12` and c.py\n")
         assert clean["hits"] == ["a.py", "b.py", "c.py"] and not clean["indirect_hits"], clean
 
-    print("selftest: PASS (empty=fail, multi-card+comments=pass, map/_tools=pass, legacy=fail/allow, dto-warn=pass, undeclared-import=fail, broken=fail, qualified-prose=kept)")
+        # 8. Unverifiable imports (unsupported ext + JS/TS alias/dynamic + Python importlib) warn and summarize
+        (root / "map" / "objects" / "beta.md").write_text(
+            '---\ntype: object\npath: src/shared.py\nanchor: "class Beta:"\n'
+            'public: false\ndepends_on: []\nlast_verified: 2026-12-31\n---\n\n# Beta\n',
+            encoding="utf-8",
+        )
+        (root / "src" / "worker.go").write_text("package main\nfunc Run() {}\n", encoding="utf-8")
+        (root / "map" / "objects" / "worker.md").write_text(
+            '---\ntype: object\npath: src/worker.go\nanchor: "func Run()"\n'
+            'public: true\ndepends_on: []\nlast_verified: 2026-12-31\n---\n\n# Worker\n',
+            encoding="utf-8",
+        )
+        (root / "src" / "app.ts").write_text(
+            'import { x } from "@/lib/x";\nexport function boot(name: string) { return import(name); }\n',
+            encoding="utf-8",
+        )
+        (root / "map" / "objects" / "app.md").write_text(
+            '---\ntype: object\npath: src/app.ts\nanchor: "export function boot("\n'
+            'public: true\ndepends_on: []\nlast_verified: 2026-12-31\n---\n\n# App\n',
+            encoding="utf-8",
+        )
+        (root / "src" / "dyn.py").write_text(
+            "import importlib\ndef load(m):\n    return importlib.import_module(m)\n",
+            encoding="utf-8",
+        )
+        (root / "map" / "objects" / "dyn.md").write_text(
+            '---\ntype: object\npath: src/dyn.py\nanchor: "def load("\n'
+            'public: false\ndepends_on: []\nlast_verified: 2026-12-31\n---\n\n# Dyn\n',
+            encoding="utf-8",
+        )
+        errs_unv, warns_unv = check_map(root / "map", root, write_check=True)
+        assert not errs_unv, f"Expected unverifiable imports to warn only, got: {errs_unv}"
+        assert any("unsupported extension '.go'" in w for w in warns_unv), warns_unv
+        assert any("path-alias import (@/lib/x)" in w and "dynamic import()/require()" in w for w in warns_unv), warns_unv
+        assert any("dynamic import (importlib/__import__)" in w for w in warns_unv), warns_unv
+        check_md_text = (root / "map" / "check.md").read_text(encoding="utf-8")
+        assert "unverified: 3 card(s) had unchecked imports" in check_md_text, check_md_text
+
+    print("selftest: PASS (empty=fail, multi-card+comments=pass, map/_tools=pass, legacy=fail/allow, dto-warn=pass, undeclared-import=fail, broken=fail, qualified-prose=kept, unverified-imports=warn)")
     return 0
 
 
@@ -868,6 +971,9 @@ def main():
     )
     for w in warnings:
         print(f"WARN: {w}")
+    unv_warns = [w for w in warnings if ": could not fully verify imports (" in w]
+    if unv_warns:
+        print(f"unverified: {len(unv_warns)} card(s) had unchecked imports (see WARN lines above)")
     for e in errors:
         print(f"ERROR: {e}")
     if errors:

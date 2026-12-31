@@ -3,8 +3,11 @@
 
 Usage (from the repository root):
     python -I map/_tools/budget.py <CONTEXT.md> [--root REPO_ROOT] [--limit 8000]
-                                   [--max-bytes 18432] [--strict]
+                                   [--max-bytes 32768] [--strict]
     python -I map/_tools/budget.py --selftest
+
+When installed under `map/_tools/`, `--root` defaults to the enclosing repository root
+automatically (and under `_tools/` in a non-map workspace, to that workspace root).
 
 Path resolution (matching links.py):
   - Resolves every backticked path under `## Inputs` and `## References` relative to
@@ -15,8 +18,8 @@ Path resolution (matching links.py):
 Heuristic + hard byte cap:
   - Tokens: `word_count * 1.3`, labeled `~N tokens (heuristic — code may run higher)`.
   - Bytes: real on-disk size of the contract plus every resolved input/reference, checked
-    against `--max-bytes` (default 18432 = 18 KB, a boot/entry-load cap). Long single lines
-    can hide tokens from the heuristic; bytes cannot be gamed.
+    against `--max-bytes` (default 32768 = 32 KB, ~8,000 tokens at ~4 bytes/token). Long
+    single lines can hide tokens from the heuristic; bytes cannot be gamed.
   - Warns above `--limit` (default 8000) or `--max-bytes`; exits 0 on warnings by default.
   - `--strict` exits 1 when either cap is exceeded (use it as a stage check).
   - Exit 2 on usage/config error.
@@ -30,10 +33,20 @@ import sys
 import tempfile
 from pathlib import Path
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+
 try:
     sys.stdout.reconfigure(encoding="utf-8")
 except Exception:
     pass
+
+
+def default_root() -> Path:
+    """Infer repo root when installed under `<repo>/map/_tools/`, or workspace root under `_tools/`."""
+    if SCRIPT_DIR.name == "_tools":
+        parent = SCRIPT_DIR.parent
+        return parent.parent if parent.name == "map" else parent
+    return Path(".")
 
 
 def extract_section_paths(text: str, heading_names):
@@ -112,8 +125,8 @@ def run_selftest() -> int:
         assert "tokens (heuristic" in r_ok.stdout and "bytes (real)" in r_ok.stdout, r_ok.stdout
         assert "WARN" not in r_ok.stdout, r_ok.stdout
 
-        # 2. Packed single line: ~1 token but >18 KB -> byte-cap WARN; --strict exits 1
-        (root / "src" / "packed.py").write_text('DATA = "' + "x" * 20000 + '"\n', encoding="utf-8")
+        # 2. Packed single line: ~1 token but >32 KB -> byte-cap WARN; --strict exits 1
+        (root / "src" / "packed.py").write_text('DATA = "' + "x" * 35000 + '"\n', encoding="utf-8")
         (root / "map" / "CONTEXT.md").write_text(
             "# Step\n\n## Inputs\n- Working: `../src/packed.py`\n", encoding="utf-8"
         )
@@ -146,11 +159,12 @@ def run_selftest() -> int:
 
 
 def main():
+    inferred_root = default_root()
     parser = argparse.ArgumentParser(description="Estimate token and byte budget for a CONTEXT.md step.")
     parser.add_argument("context_file", nargs="?", help="Path to CONTEXT.md")
-    parser.add_argument("--root", default=".", help="Repository root (default: .)")
+    parser.add_argument("--root", default=str(inferred_root), help=f"Repository root (default: {inferred_root})")
     parser.add_argument("--limit", type=int, default=8000, help="Token budget warning threshold (default: 8000)")
-    parser.add_argument("--max-bytes", type=int, default=18432, help="Hard byte cap for the step load (default: 18432 = 18 KB)")
+    parser.add_argument("--max-bytes", type=int, default=32768, help="Hard byte cap for the step load (default: 32768 = 32 KB)")
     parser.add_argument("--strict", action="store_true", help="Exit 1 when the token or byte cap is exceeded")
     parser.add_argument("--selftest", action="store_true", help="Run built-in smoke test and exit")
     args = parser.parse_args()
