@@ -83,7 +83,7 @@ All card paths are **repo-root relative**. Frontmatter `path:` is the single sou
 - Markdown / mixed: the file that owns the fact. Cite path. If two notes disagree, pick one home and link.
 - **Conflict priority:** live code > verified object card > prose docs > archived notes. When sources disagree (comments included), the higher one wins and the card says so.
 
-`status: verified` only with `last_verified` (updated after editing the mapped unit), a branch or commit, and a resolving `anchor`. `stale` is allowed. A confident wrong date is not. After regenerating `_index.md`, run `python -I map/_tools/map_check.py` and `python -I map/_tools/links.py` from the repo root (writes `map/check.md`). Migrating an original-format map (`entity:` / prose `Hits:`)? See [references/migrate-legacy-map.md](migrate-legacy-map.md).
+`status: verified` only with `last_verified` (updated after editing the mapped unit), a branch or commit, and a resolving `anchor`. `stale` is allowed. A confident wrong date is not. After regenerating `_index.md`, run `python -I map/_tools/map_check.py --strict` and `python -I map/_tools/links.py` from the repo root (writes `map/check.md`; omit `--strict` only when unsupported languages or dynamic imports are intentionally verified manually). Migrating an original-format map (`entity:` / prose `Hits:`)? See [references/migrate-legacy-map.md](migrate-legacy-map.md).
 
 For per-stack smallest-check commands, large-repo Bootstrap mode, and frontmatter query recipes, read [references/system-map-ops.md](system-map-ops.md) when needed.
 
@@ -111,7 +111,7 @@ Given a PR or `git diff --name-only`, run from the repository root:
 1. Run `python -I map/_tools/impact.py <path> --diff -` (piping `git diff` via stdin, or pass `--diff <unified-diff-file>`) for each changed path.
 2. Read only the returned cards, changed slices, and imports (see `references/core.md`). Reverse hits cover carded files only — for a public change, also `rg` the path/symbol repo-wide to catch uncarded importers.
 3. On rename, update `anchor`, `last_verified`, and every affected `depends_on` entry in the same change.
-4. Run `python -I map/_tools/map_check.py` after updating cards and record `pass` or `fail: <reason>` in `map/check.md`.
+4. Run `python -I map/_tools/map_check.py --strict` after updating cards and record `pass` or `fail: <reason>` in `map/check.md` (omit `--strict` only when unverifiable imports are intentionally reviewed manually).
 
 ## Reconcile top-to-bottom
 

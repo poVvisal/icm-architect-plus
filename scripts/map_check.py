@@ -20,12 +20,13 @@ assets/templates/ and generated _index.md / check.md):
      existing uncarded file (e.g. a DTO or helper) emits a warning, not a failure.
   6. Static imports in supported source files (.py, .js/.ts, .rs, .c/.cpp) that resolve to
      another carded file MUST appear in `depends_on:` (fails if omitted, preventing false
-     `direct: 0` results). JS/TS resolves `tsconfig.json` / `jsconfig.json` `paths` and
-     `baseUrl`; unsupported file extensions and unresolvable import styles (unresolved
-     non-relative JS/TS imports not declared in `package.json`, dynamic `import()`/`require()`,
-     Python `importlib`/`__import__` or syntax-error fallback, Rust `use super::`/`self::`)
-     emit per-card warnings plus a one-line `unverified:` summary in stdout and `check.md`.
-     Pass `--strict` to fail (exit 1) on any card with unverifiable imports.
+     `direct: 0` results). JS/TS resolves the nearest `tsconfig.json` / `jsconfig.json`
+     (following `extends` chains) and ancestor `package.json` files; unsupported file
+     extensions and unresolvable import styles (unresolved non-relative JS/TS imports not
+     declared in `package.json`, dynamic `import()`/`require()`, Python `importlib`/
+     `__import__` or syntax-error fallback, Rust `use super::`/`self::`) emit per-card
+     warnings plus a one-line `unverified:` summary in stdout and `check.md`. Pass `--strict`
+     to fail (exit 1) on any card with unverifiable imports.
   7. `last_verified:` older than `--stale-days` (default 90) and unresolvable `test_path:`
      emit warnings (not failures).
   8. Legacy cards (`entity:`, prose `## Depends on`, or prose `**Hits:**` / `**Does not hit:**`)
@@ -503,69 +504,147 @@ def _parse_jsonc(text: str):
     return json.loads(cleaned)
 
 
-def load_js_project_config(repo_root: Path):
-    """Load `(base_dir, paths_map, declared_pkgs, has_pkg_json)` from tsconfig/jsconfig + package.json."""
-    root_res = repo_root.resolve()
-    base_dir = None
-    paths_map = {}
-    for cfg_name in ("tsconfig.json", "jsconfig.json"):
-        cfg_path = root_res / cfg_name
-        if not cfg_path.is_file():
-            continue
-        try:
-            cfg = _parse_jsonc(cfg_path.read_text(encoding="utf-8", errors="ignore"))
-        except Exception:
-            continue
-        comp = cfg.get("compilerOptions") if isinstance(cfg, dict) else None
-        if isinstance(comp, dict):
-            bu = comp.get("baseUrl")
-            if isinstance(bu, str) and bu.strip():
-                base_dir = (root_res / bu.strip()).resolve()
-            pm = comp.get("paths")
-            if isinstance(pm, dict):
-                for pat, targets in pm.items():
-                    if isinstance(pat, str) and isinstance(targets, list):
-                        clean_targets = [t for t in targets if isinstance(t, str) and t.strip()]
-                        if clean_targets:
-                            paths_map[pat] = clean_targets
-        break
+def _find_nearest_file(start_dir: Path, names, stop_dir: Path):
+    """Walk from `start_dir` up to `stop_dir` (inclusive) and return the first matching file."""
+    cur = start_dir.resolve()
+    stop = stop_dir.resolve()
+    while True:
+        for name in names:
+            cand = cur / name
+            if cand.is_file():
+                return cand
+        if cur == stop or cur.parent == cur:
+            break
+        cur = cur.parent
+    return None
 
-    if paths_map and base_dir is None:
-        base_dir = root_res
+
+def _resolve_extends_path(raw_ext: str, cfg_dir: Path, root_res: Path):
+    if not isinstance(raw_ext, str) or not raw_ext.strip():
+        return None
+    base = cfg_dir / raw_ext.strip()
+    candidates = [base]
+    if base.suffix.lower() != ".json":
+        candidates.append(Path(str(base) + ".json"))
+    candidates.append(base / "tsconfig.json")
+    for cand in candidates:
+        try:
+            res = cand.resolve()
+            res.relative_to(root_res)
+        except (OSError, ValueError):
+            continue
+        if res.is_file():
+            return res
+    return None
+
+
+def _load_tsconfig_chain(cfg_path: Path, root_res: Path, visited=None):
+    """Return `(base_dir, paths_map)` where `paths_map[pattern] = (anchor_dir, [targets])`."""
+    if visited is None:
+        visited = set()
+    try:
+        res = cfg_path.resolve()
+        res.relative_to(root_res)
+    except (OSError, ValueError):
+        return None, {}
+    if res in visited or not res.is_file():
+        return None, {}
+    visited.add(res)
+
+    try:
+        cfg = _parse_jsonc(res.read_text(encoding="utf-8", errors="ignore"))
+    except Exception:
+        return None, {}
+    if not isinstance(cfg, dict):
+        return None, {}
+
+    merged_base_dir = None
+    merged_paths = {}
+
+    extends = cfg.get("extends")
+    ext_list = [extends] if isinstance(extends, str) else (extends if isinstance(extends, list) else [])
+    for ext_spec in ext_list:
+        parent_cfg = _resolve_extends_path(ext_spec, res.parent, root_res)
+        if parent_cfg is not None:
+            p_base, p_paths = _load_tsconfig_chain(parent_cfg, root_res, visited)
+            if p_base is not None:
+                merged_base_dir = p_base
+            merged_paths.update(p_paths)
+
+    comp = cfg.get("compilerOptions")
+    if isinstance(comp, dict):
+        bu = comp.get("baseUrl")
+        own_base_dir = None
+        if isinstance(bu, str) and bu.strip():
+            own_base_dir = (res.parent / bu.strip()).resolve()
+            merged_base_dir = own_base_dir
+        pm = comp.get("paths")
+        if isinstance(pm, dict):
+            anchor_dirs = [own_base_dir] if own_base_dir is not None else [res.parent]
+            if own_base_dir is None and merged_base_dir is not None and merged_base_dir not in anchor_dirs:
+                anchor_dirs.append(merged_base_dir)
+            for pat, targets in pm.items():
+                if isinstance(pat, str) and isinstance(targets, list):
+                    clean_targets = [t for t in targets if isinstance(t, str) and t.strip()]
+                    if clean_targets:
+                        merged_paths[pat] = (anchor_dirs, clean_targets)
+
+    return merged_base_dir, merged_paths
+
+
+def load_js_project_config(repo_root: Path, file_dir: Path = None):
+    """Load `(base_dir, paths_map, declared_pkgs, has_pkg_json)` for `file_dir` (nearest tsconfig + ancestor package.json)."""
+    root_res = repo_root.resolve()
+    start_dir = file_dir.resolve() if file_dir is not None else root_res
+    if not is_within_root(start_dir, root_res):
+        start_dir = root_res
+
+    cfg_path = _find_nearest_file(start_dir, ("tsconfig.json", "jsconfig.json"), root_res)
+    if cfg_path is not None:
+        base_dir, paths_map = _load_tsconfig_chain(cfg_path, root_res)
+    else:
+        base_dir, paths_map = None, {}
 
     declared_pkgs = set()
     has_pkg_json = False
-    pkg_path = root_res / "package.json"
-    if pkg_path.is_file():
-        try:
-            pkg = json.loads(pkg_path.read_text(encoding="utf-8", errors="ignore"))
-            if isinstance(pkg, dict):
-                has_pkg_json = True
-                for section in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
-                    deps = pkg.get(section)
-                    if isinstance(deps, dict):
-                        declared_pkgs.update(deps.keys())
-        except Exception:
-            pass
+    cur = start_dir
+    while True:
+        pkg_path = cur / "package.json"
+        if pkg_path.is_file():
+            try:
+                pkg = json.loads(pkg_path.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(pkg, dict):
+                    has_pkg_json = True
+                    for section in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+                        deps = pkg.get(section)
+                        if isinstance(deps, dict):
+                            declared_pkgs.update(deps.keys())
+            except Exception:
+                pass
+        if cur == root_res or cur.parent == cur:
+            break
+        cur = cur.parent
 
     return base_dir, paths_map, declared_pkgs, has_pkg_json
 
 
-def _resolve_tsconfig_candidates(spec: str, base_dir: Path, paths_map: dict):
+def _resolve_tsconfig_candidates(spec: str, paths_map: dict):
     cands = []
     matched_pattern = False
-    for pat, targets in paths_map.items():
+    for pat, (anchor_dirs, targets) in paths_map.items():
         if "*" in pat:
             prefix, suffix = pat.split("*", 1)
             if spec.startswith(prefix) and spec.endswith(suffix) and len(spec) >= len(prefix) + len(suffix):
                 matched_pattern = True
                 wild = spec[len(prefix) : len(spec) - len(suffix) if suffix else len(spec)]
-                for t in targets:
-                    cands.append(base_dir / t.replace("*", wild, 1))
+                for anchor_dir in anchor_dirs:
+                    for t in targets:
+                        cands.append(anchor_dir / t.replace("*", wild, 1))
         elif spec == pat:
             matched_pattern = True
-            for t in targets:
-                cands.append(base_dir / t)
+            for anchor_dir in anchor_dirs:
+                for t in targets:
+                    cands.append(anchor_dir / t)
     return cands, matched_pattern
 
 
@@ -677,7 +756,7 @@ def inspect_imported_card_targets(
         # Strip block and line comments before scanning imports
         cleaned = strip_comments(source, ext)
         base_dir, paths_map, declared_pkgs, has_pkg_json = (
-            js_config if js_config is not None else load_js_project_config(repo_root)
+            js_config if js_config is not None else load_js_project_config(repo_root, target_abs.parent)
         )
 
         def expand_js_specs(sp: str):
@@ -718,8 +797,8 @@ def inspect_imported_card_targets(
             # Non-relative import: try tsconfig/jsconfig paths, baseUrl, repo root, and src/
             resolved_local = False
             matched_alias = False
-            if paths_map and base_dir is not None:
-                ts_cands, matched_alias = _resolve_tsconfig_candidates(spec, base_dir, paths_map)
+            if paths_map:
+                ts_cands, matched_alias = _resolve_tsconfig_candidates(spec, paths_map)
                 for cand in ts_cands:
                     for sp in expand_js_specs(str(cand)):
                         if try_js_candidate(Path(sp)):
@@ -952,7 +1031,7 @@ def check_map(
 
     # Resolve every `depends_on:` link and compare real imports against `depends_on:`
     known_targets = set(cards_by_target.keys())
-    js_config = load_js_project_config(repo_root)
+    js_config_cache = {}
     unverified_cards = []
     for rel_card, target_rel, target_abs, depends, status_val in parsed:
         for dep in depends:
@@ -965,8 +1044,11 @@ def check_map(
                 )
 
         if target_abs.is_file():
+            dir_key = target_abs.parent.resolve()
+            if dir_key not in js_config_cache:
+                js_config_cache[dir_key] = load_js_project_config(repo_root, dir_key)
             imported_targets, _, unverified = inspect_imported_card_targets(
-                target_abs, target_rel, repo_root, known_targets, js_config=js_config
+                target_abs, target_rel, repo_root, known_targets, js_config=js_config_cache[dir_key]
             )
             if unverified:
                 reason_str = "; ".join(unverified)
@@ -1212,8 +1294,50 @@ def run_selftest() -> int:
         )
         errs_cmt, _ = check_map(root / "map", root, write_check=True)
         assert any("anchor unresolved in src/commented.py" in e for e in errs_cmt), errs_cmt
+        (root / "map" / "objects" / "commented.md").unlink()
 
-    print("selftest: PASS (empty=fail, multi-card+comments=pass, map/_tools=pass, legacy=fail/allow, dto-warn=pass, undeclared-import=fail, broken=fail, qualified-prose=kept, unverified=warn/strict, tsconfig+pkg=pass, comment-anchor=ignored)")
+        # 11. Monorepo nested tsconfig.json with `extends` + nested package.json
+        (root / "tsconfig.base.json").write_text(
+            '{"compilerOptions": {"baseUrl": ".", "paths": {"@shared/*": ["packages/shared/src/*"]}}}\n',
+            encoding="utf-8",
+        )
+        (root / "packages" / "shared" / "src").mkdir(parents=True)
+        (root / "packages" / "shared" / "src" / "util.ts").write_text("export const u = 1;\n", encoding="utf-8")
+        (root / "packages" / "web" / "src").mkdir(parents=True)
+        (root / "packages" / "web" / "tsconfig.json").write_text(
+            '{"extends": "../../tsconfig.base.json", "compilerOptions": {"paths": {"@web/*": ["src/*"]}}}\n',
+            encoding="utf-8",
+        )
+        (root / "packages" / "web" / "package.json").write_text(
+            '{"dependencies": {"react": "^19.0.0"}}\n', encoding="utf-8"
+        )
+        (root / "packages" / "web" / "src" / "btn.ts").write_text("export const Btn = 1;\n", encoding="utf-8")
+        (root / "packages" / "web" / "src" / "page.ts").write_text(
+            'import { u } from "@shared/util";\nimport { Btn } from "@web/btn";\nimport React from "react";\n'
+            'export function Page() { return [u, Btn, React]; }\n',
+            encoding="utf-8",
+        )
+        (root / "map" / "objects" / "shared_util.md").write_text(
+            '---\ntype: object\npath: packages/shared/src/util.ts\nanchor: "export const u"\n'
+            'public: true\ndepends_on: []\nlast_verified: 2026-12-31\n---\n\n# Shared Util\n',
+            encoding="utf-8",
+        )
+        (root / "map" / "objects" / "web_btn.md").write_text(
+            '---\ntype: object\npath: packages/web/src/btn.ts\nanchor: "export const Btn"\n'
+            'public: true\ndepends_on: []\nlast_verified: 2026-12-31\n---\n\n# Btn\n',
+            encoding="utf-8",
+        )
+        (root / "map" / "objects" / "web_page.md").write_text(
+            '---\ntype: object\npath: packages/web/src/page.ts\nanchor: "export function Page("\n'
+            'public: true\ndepends_on: []\nlast_verified: 2026-12-31\n---\n\n# Page\n',
+            encoding="utf-8",
+        )
+        errs_mono, warns_mono = check_map(root / "map", root, write_check=True)
+        assert any("imports carded file 'packages/shared/src/util.ts'" in e for e in errs_mono), errs_mono
+        assert any("imports carded file 'packages/web/src/btn.ts'" in e for e in errs_mono), errs_mono
+        assert not any("react" in w for w in warns_mono), warns_mono
+
+    print("selftest: PASS (empty=fail, multi-card+comments=pass, map/_tools=pass, legacy=fail/allow, dto-warn=pass, undeclared-import=fail, broken=fail, qualified-prose=kept, unverified=warn/strict, tsconfig+extends+pkg=pass, comment-anchor=ignored)")
     return 0
 
 
