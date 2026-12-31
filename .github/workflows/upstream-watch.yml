@@ -50,7 +50,7 @@ jobs:
             echo '```'
             echo ""
             echo "### Files with fork deltas (check \`FORK.md\`)"
-            echo "- \`SKILL.md\`, \`references/core.md\`, \`references/system-map.md\`, \`assets/templates/object.md\`, \`assets/templates/stage-CONTEXT.md\`, \`README.md\`"
+            echo "- \`SKILL.md\`, \`references/core.md\`, \`references/system-map.md\`, \`assets/templates/object.md\`, \`assets/templates/process.md\`, \`assets/templates/stage-CONTEXT.md\`, \`scripts/links.py\`, \`README.md\`"
             echo ""
             echo "### Next steps"
             echo "1. Review the diff: https://github.com/RinDig/icm-architect/compare/${LAST_SHA:0:7}...${LATEST_SHA:0:7}"

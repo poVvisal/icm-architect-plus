@@ -8,12 +8,13 @@ It follows the open [Agent Skills](https://agentskills.io) format, so it works i
 
 ## What's improved in `icm-architect-plus`
 
-- **Pure invariants + separate code-reading rules** (`SKILL.md`, `references/core.md`): keeps the ten invariants clean with a one-line pointer to the current 3-tier read rule in `references/core.md` (including an escape hatch for cohesive large files, `rg` defaults with safe excludes, and an imports discovery one-liner).
-- **Frontmatter graph on object cards** (`assets/templates/object.md`): stores `path`, YAML-quoted `anchor`, `public`, `depends_on`, `indirect_hits`, `does_not_hit`, `test_path`, and `last_verified` (reverse hits are computed live — no duplicated `hits:` list) in YAML frontmatter (one home per fact; body prose is strictly for the *why*).
-- **Automated validation (`scripts/map_check.py`)**: runs from the repo root as `python -I map/_tools/map_check.py` (auto-detecting `map/` and repo root). Checks card `path:` existence, `anchor:` resolution, edge resolution, multi-card-per-file support, empty-map failure, default fail on unmigrated legacy `entity:` / prose `Hits:` cards (with `--allow-legacy` opt-in), `--stale-days 90`, `test_path` warnings, and `--selftest`. Writes `map/check.md` on disk.
-- **Impact query (`scripts/impact.py`)**: runs from the repo root as `python -I map/_tools/impact.py <path>`. Computes direct reverse hits from `depends_on:`, parses legacy `**Hits:**` / `**Does not hit:**` with warnings (and flags `gate: unknown` if `public:` is omitted), supports `--diff <unified-diff-file|->` multi-line signature escalation, `test_path`, and `--selftest`.
+- **Pure invariants + separate code-reading rules** (`SKILL.md`, `references/core.md`): keeps `SKILL.md` form-agnostic and the ten invariants clean, pointing to the 3-tier read rule in `references/core.md` (escape hatch for cohesive large files, `rg` defaults with lockfile excludes, and imports discovery).
+- **Frontmatter graph on object & process cards** (`assets/templates/object.md`, `assets/templates/process.md`): object cards store `path`, YAML-quoted `anchor`, `public`, `depends_on`, `indirect_hits`, `does_not_hit`, `test_path`, and `last_verified` alongside `## Why this shape` and `## Shape & constraints` (reverse hits are computed live — no duplicated `hits:` list); process cards use `consumes`, `produces`, `indirect_hits`, and `does_not_hit` in frontmatter.
+- **Automated validation (`scripts/map_check.py`)**: runs from the repo root as `python -I map/_tools/map_check.py` (auto-detecting `map/` and repo root). Checks card `path:` existence, `anchor:` resolution, static imports vs `depends_on:` (failing on undeclared imports of carded files, warning on uncarded DTOs/helpers), multi-card-per-file support, empty-map failure, default fail on unmigrated legacy `entity:` / prose `Hits:` cards (with `--allow-legacy` opt-in), `--stale-days 90`, `test_path` warnings, and `--selftest`. Writes `map/check.md` on disk.
+- **Impact query (`scripts/impact.py`)**: runs from the repo root as `python -I map/_tools/impact.py <path>`. Computes direct reverse hits from `depends_on:`, flags undeclared card imports as `unverified` instead of a bare false `direct: 0`, parses legacy `**Hits:**` / `**Does not hit:**` with warnings (and `gate: unknown` when `public:` is omitted), escalates `--diff <unified-diff-file|->` on multi-line signature edits AND removed/renamed anchors or deleted files, and includes `--selftest`.
+- **Graph parity (`scripts/links.py`)**: reads inline and multi-line `depends_on:` frontmatter edges and emits card-to-card edges in `--graph` so `viz.py` renders dependency graphs automatically.
 - **Token budget estimator (`scripts/budget.py`)**: runs as `python -I map/_tools/budget.py <CONTEXT.md>` to estimate `CONTEXT.md` + `## Inputs` + `## References` with ROOT safety (`~N tokens (heuristic — code may run higher)`).
-- **Workflow & rebase clarity** (`references/system-map.md`, `assets/templates/stage-CONTEXT.md`, `FORK.md`): per-stack smallest-check table, Bootstrap mode, original-format migration guide, `## Audit a change` recipe, frontmatter query cheat-sheet, handoff stop gate, and upstream delta manifest.
+- **Workflow & rebase clarity** (`references/system-map.md`, `references/migrate-legacy-map.md`, `assets/templates/stage-CONTEXT.md`, `FORK.md`): per-stack smallest-check table, Bootstrap mode, `## Audit a change` recipe, standalone legacy migration guide, PowerShell/Linux-safe query cheat-sheet, handoff stop gate, and upstream delta manifest.
 
 ## Install
 
@@ -36,8 +37,8 @@ To enable issue creation after pushing to GitHub: **Settings → Actions → Gen
 
 ## What's inside
 
-- `SKILL.md`: core method, invariants, and `Audit a change` recipe.
-- `references/`: `core.md`, `forms.md`, `system-map.md`, `bundle-from-sources.md`.
+- `SKILL.md`: core method, invariants, modes, and references.
+- `references/`: `core.md`, `forms.md`, `system-map.md`, `migrate-legacy-map.md`, `bundle-from-sources.md`.
 - `assets/templates/`: starter templates copied into workspaces.
 - `scripts/`: standard-library Python 3 (`index.py`, `links.py`, `quotes.py`, `viz.py`, `map_check.py`, `impact.py`, `budget.py`).
 - `FORK.md`: delta manifest with last synced upstream SHA.

@@ -17,8 +17,11 @@ Single source of truth:
     `gate: internal` on unmigrated maps.
 
 Signature gate with `--diff <unified-diff-file | ->`:
-  - Checks the full signature window (from the `anchor:` line through its closing `):` / `{` / `;`,
-    up to 12 lines), so multi-line parameter changes trigger escalation.
+  - Checks both the full signature window in the current file (from `anchor:` through closing
+    `):` / `{` / `;`, up to 12 lines) AND removed diff lines (`-` lines) plus file deletes/renames,
+    so multi-line parameter edits, symbol renames, and deletions all trigger escalation.
+  - Compares static imports across carded files against `depends_on:` and flags undeclared
+    importers as `(unverified — undeclared imports: [...])` instead of a bare false `direct: 0`.
   - If frontmatter omits `public:`, reports `gate: unknown (missing public: — check callers manually)`.
 
 Exit codes: 0 success (even with warnings), 2 usage/config error.
@@ -43,18 +46,38 @@ if str(SCRIPT_DIR) not in sys.path:
 import map_check  # noqa: E402
 
 
-def parse_unified_diff_lines(diff_text: str):
+def parse_unified_diff(diff_text: str):
+    """Return `(changed_lines, removed_lines, deleted_or_renamed)` keyed by repo-relative path."""
     changed = {}
+    removed = {}
+    deleted_or_renamed = set()
+    old_file = None
     cur_file = None
     cur_line = None
     for line in diff_text.splitlines():
+        if line.startswith("--- "):
+            raw = line[4:].strip()
+            if raw == "/dev/null":
+                old_file = None
+            else:
+                old_file = raw[2:] if raw.startswith("a/") else raw
+            continue
         if line.startswith("+++ "):
             raw = line[4:].strip()
             if raw == "/dev/null":
-                cur_file = None
+                cur_file = old_file
+                if old_file:
+                    deleted_or_renamed.add(old_file)
+                    changed.setdefault(old_file, set())
+                    removed.setdefault(old_file, [])
             else:
-                cur_file = raw[2:] if raw.startswith("b/") else raw
+                new_file = raw[2:] if raw.startswith("b/") else raw
+                cur_file = new_file
                 changed.setdefault(cur_file, set())
+                removed.setdefault(cur_file, [])
+                if old_file and old_file != new_file:
+                    deleted_or_renamed.add(old_file)
+                    removed.setdefault(old_file, [])
             continue
         hm = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
         if hm and cur_file is not None:
@@ -67,9 +90,31 @@ def parse_unified_diff_lines(diff_text: str):
             cur_line += 1
         elif line.startswith("-") and not line.startswith("---"):
             changed[cur_file].add(cur_line)
+            text = line[1:]
+            removed.setdefault(cur_file, []).append(text)
+            if old_file and old_file != cur_file:
+                removed.setdefault(old_file, []).append(text)
         else:
             cur_line += 1
-    return changed
+    return changed, removed, deleted_or_renamed
+
+
+def parse_unified_diff_lines(diff_text: str):
+    return parse_unified_diff(diff_text)[0]
+
+
+def anchor_matches_any_line(anchor: str, lines) -> bool:
+    if not anchor:
+        return False
+    for text in lines:
+        if anchor in text:
+            return True
+        try:
+            if re.search(anchor, text) is not None:
+                return True
+        except re.error:
+            pass
+    return False
 
 
 def signature_window_lines(anchor: str, file_path: Path, max_span: int = 12):
@@ -135,6 +180,9 @@ def run_selftest() -> int:
         budget_src = SCRIPT_DIR / "budget.py"
         if budget_src.is_file():
             shutil.copy2(budget_src, root / "map" / "_tools" / "budget.py")
+        links_src = SCRIPT_DIR / "links.py"
+        if links_src.is_file():
+            shutil.copy2(links_src, root / "map" / "_tools" / "links.py")
 
         # 1. Modern map: multi-line signature, inline & multi-line depends_on with comments
         (root / "src" / "pay.py").write_text(
@@ -161,7 +209,7 @@ def run_selftest() -> int:
             encoding="utf-8",
         )
         (root / "map" / "CONTEXT.md").write_text(
-            "# Map\n\n## Inputs\n- Working: `src/pay.py`\n",
+            "# Map\n\n## Inputs\n- Working: `../src/pay.py`\n",
             encoding="utf-8",
         )
 
@@ -216,7 +264,44 @@ def run_selftest() -> int:
         )
         assert "gate: public — check signature/return/state/side effects in the diff" in r_body.stdout, r_body.stdout
 
-        # Verify budget.py works in `map/_tools/` layout from repo root
+        # Rename & deletion of a public function MUST escalate even after anchor is gone from disk
+        (root / "src" / "pay.py").write_text(
+            "def bill(\n    amount: int,\n    currency: str,\n):\n    total = amount * 100\n    return total\n",
+            encoding="utf-8",
+        )
+        rename_diff = (
+            "--- a/src/pay.py\n+++ b/src/pay.py\n@@ -1,4 +1,4 @@\n"
+            "-def charge(\n+def bill(\n     amount: int,\n     currency: str,\n ):\n"
+        )
+        r_ren = subprocess.run(
+            [sys.executable, "-I", "map/_tools/impact.py", "src/pay.py", "--diff", "-"],
+            cwd=root,
+            input=rename_diff,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert "gate: public signature changed -> full blast radius" in r_ren.stdout, r_ren.stdout
+
+        # Undeclared static import from another carded file MUST flag unverified + WARN
+        (root / "src" / "sneaky.py").write_text("from src import pay\n\ndef run_sneaky():\n    return pay\n", encoding="utf-8")
+        (root / "map" / "objects" / "sneaky.md").write_text(
+            '---\ntype: object\npath: src/sneaky.py\nanchor: "def run_sneaky("\npublic: false\n'
+            'depends_on: []\nlast_verified: 2026-12-31\n---\n\n# Sneaky\n',
+            encoding="utf-8",
+        )
+        r_unv = subprocess.run(
+            [sys.executable, "-I", "map/_tools/impact.py", "src/pay.py"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert "unverified — undeclared imports: [src/sneaky.py]" in r_unv.stdout, r_unv.stdout
+        assert "WARN: undeclared import(s)" in r_unv.stdout, r_unv.stdout
+        (root / "map" / "objects" / "sneaky.md").unlink()
+
+        # Verify budget.py and links.py (--graph with depends_on edges) work in `map/_tools/` layout
         if (root / "map" / "_tools" / "budget.py").is_file():
             r_bud = subprocess.run(
                 [sys.executable, "-I", "map/_tools/budget.py", "map/CONTEXT.md"],
@@ -226,6 +311,19 @@ def run_selftest() -> int:
                 encoding="utf-8",
             )
             assert r_bud.returncode == 0 and "tokens (heuristic" in r_bud.stdout, r_bud.stdout + r_bud.stderr
+        if (root / "map" / "_tools" / "links.py").is_file():
+            graph_file = root / "map" / "graph.jsonl"
+            r_lnk = subprocess.run(
+                [sys.executable, "-I", "map/_tools/links.py", "--graph", str(graph_file)],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            assert r_lnk.returncode == 0, r_lnk.stdout + r_lnk.stderr
+            g_text = graph_file.read_text(encoding="utf-8")
+            assert '["objects/order.md", "objects/pay.md"]' in g_text, g_text
+            assert '["objects/receipt.md", "objects/pay.md"]' in g_text, g_text
 
         # 2. Original-format map (`entity:` + prose `**Hits:**` / `**Does not hit:**`, no `public:`)
         leg_map = root / "legacy_map"
@@ -271,7 +369,7 @@ def run_selftest() -> int:
     )
     assert plain["hits"] == ["a.py", "b.py", "c.py"] and not plain["indirect_hits"], plain
 
-    print("selftest: PASS (map/_tools layout, multiline+comments, diff-gate, legacy-hits+unknown-gate)")
+    print("selftest: PASS (map/_tools layout, multiline+comments, diff-gate+rename, undeclared-imports, legacy-hits+unknown-gate)")
     return 0
 
 
@@ -299,19 +397,37 @@ def main():
 
     cards = map_check.find_cards(map_dir)
 
-    # Pre-compute card link lookup and reverse lookup: target_path -> dependent source paths
+    # Pre-compute card link lookup, reverse lookup, and static-import cross-check
     card_targets_by_path = {}
     reverse_deps = {}
+    card_entries = []
+    known_targets = set()
     for card_path, fm, body in cards:
         src_path, _ = map_check.resolve_card_target(fm)
         if not src_path:
             continue
+        known_targets.add(src_path)
         card_targets_by_path[card_path.resolve()] = src_path
         deps = fm.get("depends_on") if isinstance(fm.get("depends_on"), list) else map_check.parse_legacy_depends(body)
-        for d in deps:
-            d = str(d).strip()
-            if d:
-                reverse_deps.setdefault(d, set()).add(src_path)
+        clean_deps = [str(d).strip() for d in deps if str(d).strip()]
+        card_entries.append((src_path, clean_deps))
+        for d in clean_deps:
+            reverse_deps.setdefault(d, set()).add(src_path)
+
+    undeclared_importers = {}
+    any_unchecked_lang = False
+    for src_path, clean_deps in card_entries:
+        src_abs = repo_root / src_path
+        if not src_abs.is_file():
+            continue
+        imps, checked = map_check.find_imported_card_targets(src_abs, src_path, repo_root, known_targets)
+        if not checked:
+            any_unchecked_lang = True
+            continue
+        declared_norm = {d.replace("\\", "/") for d in clean_deps}
+        for imp in imps:
+            if imp.replace("\\", "/") not in declared_norm:
+                undeclared_importers.setdefault(imp, set()).add(src_path)
 
     matches = [c for c in cards if map_check.resolve_card_target(c[1])[0] == args.query]
     if not matches:
@@ -321,7 +437,7 @@ def main():
         print(f"WARN: no card matched path or anchor for '{args.query}'")
         sys.exit(0)
 
-    diff_lines_by_file = None
+    diff_info = None
     if args.diff_src:
         if args.diff_src == "-":
             diff_text = sys.stdin.read()
@@ -331,7 +447,7 @@ def main():
                 print(f"usage error: diff file not found: {dp}", file=sys.stderr)
                 sys.exit(2)
             diff_text = dp.read_text(encoding="utf-8", errors="ignore")
-        diff_lines_by_file = parse_unified_diff_lines(diff_text)
+        diff_info = parse_unified_diff(diff_text)
 
     for card_path, fm, body in matches:
         target_path, is_legacy_entity = map_check.resolve_card_target(fm)
@@ -357,17 +473,31 @@ def main():
         card_warnings = []
         if is_legacy_entity or legacy["has_legacy_section"]:
             card_warnings.append(
-                "legacy card format (entity:/prose Hits) — migrate to frontmatter (see references/system-map.md)"
+                "legacy card format (entity:/prose Hits) — migrate to frontmatter (see references/migrate-legacy-map.md)"
             )
+
+        missing_importers = sorted(undeclared_importers.get(target_path, set()) - direct_set)
+        if missing_importers:
+            direct_note = f" (unverified — undeclared imports: {format_list(missing_importers)})"
+            card_warnings.append(
+                f"undeclared import(s) of {target_path} not listed in depends_on: {format_list(missing_importers)} — run map_check.py"
+            )
+        elif not direct and any_unchecked_lang:
+            direct_note = " (unverified — static import check does not cover all card languages)"
+        else:
+            direct_note = ""
 
         if "public" not in fm:
             gate = "unknown (missing public: — check callers manually)"
             card_warnings.append("missing frontmatter `public:` field — gate is unknown")
         elif bool(fm.get("public")):
-            if diff_lines_by_file is not None:
-                touched = diff_lines_by_file.get(target_path, set())
+            if diff_info is not None:
+                changed_lines, removed_lines, deleted_or_renamed = diff_info
+                touched = changed_lines.get(target_path, set())
                 sig_lines = signature_window_lines(anchor, repo_root / target_path)
-                if touched and sig_lines and (touched & sig_lines):
+                removed_hit = anchor_matches_any_line(anchor, removed_lines.get(target_path, []))
+                file_gone = target_path in deleted_or_renamed
+                if file_gone or removed_hit or (touched and sig_lines and (touched & sig_lines)):
                     gate = "public signature changed -> full blast radius"
                 else:
                     gate = "public — check signature/return/state/side effects in the diff"
@@ -379,7 +509,7 @@ def main():
         rel_card = str(card_path.relative_to(map_dir)) if map_check.is_within_root(card_path, map_dir) else str(card_path)
         print(f"card: {rel_card}")
         print(f"path: {target_path}")
-        print(f"direct: {len(direct)} {format_list(direct)}")
+        print(f"direct: {len(direct)} {format_list(direct)}{direct_note}")
         print(f"indirect: {len(indirect)} {format_list(indirect)}")
         print(f"does_not_hit: {format_list(does_not_hit)}")
         print(f"gate: {gate}")

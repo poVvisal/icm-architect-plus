@@ -116,15 +116,7 @@ Then run the form's own checks, in its reference. If a step fails, fix the struc
 
 - [references/core.md](references/core.md): the five-layer context hierarchy, the contract format, naming, library rules. Read when writing contracts or when a structural call is contested.
 - [references/forms.md](references/forms.md): the five forms in depth: skeletons, moves, failure modes. Read at step 2 of Build or Restructure.
-- [references/system-map.md](references/system-map.md): the audit pipeline for a System map. Read when that form is chosen.
+- [references/system-map.md](references/system-map.md): the audit pipeline and diff-scoped change audit for a System map. Read when that form is chosen.
 - [references/bundle-from-sources.md](references/bundle-from-sources.md): building a Knowledge bundle from transcripts, interviews or research, with every quote checked. Read when that variant is chosen.
 - [assets/templates/](assets/templates/): copyable starters. Any form: `entry.md` (copied to the root as `AGENTS.md`), `CONTEXT.md`, `stage-CONTEXT.md`, `questionnaire.md`. Context map: `context-map-node.md`, `context-map-schema.md`. System map: `object.md`, `process.md`. Bundle from sources: `concept.md`, `source.md`, `plan.md`, `claim.md`, `bundle-schema.md`, `keep-out.txt`.
-- [scripts/](scripts/): optional standard-library Python, copied into a workspace's `_tools/`. `links.py` checks that links and input paths resolve (`--graph` also writes the graph); `viz.py` draws one or more graphs as `viz.html`; `index.py` writes `_index.md` from the notes; `quotes.py` checks quotes against their sources and keeps keep-out phrases out.
-
-## Audit a change (diff-scoped)
-
-Given a PR or `git diff --name-only`, run from the repository root:
-1. Run `python -I map/_tools/impact.py <path> --diff -` (piping `git diff` via stdin, or pass `--diff <unified-diff-file>`) for each changed path.
-2. Read only the returned cards, changed slices, and imports (see `references/core.md`).
-3. On rename, update `anchor`, `last_verified`, and every affected `depends_on` entry in the same change.
-4. Run `python -I map/_tools/map_check.py` after updating cards and record `pass` or `fail: <reason>` in `map/check.md`.
+- [scripts/](scripts/): optional standard-library Python, copied into a workspace's `_tools/`. `links.py` checks that links, `depends_on`, and input paths resolve (`--graph` also writes the graph); `viz.py` draws one or more graphs as `viz.html`; `index.py` writes `_index.md` from the notes; `quotes.py` checks quotes against their sources and keeps keep-out phrases out; `map_check.py`, `impact.py`, and `budget.py` verify system-map cards, compute diff-scoped impact, and check step token budgets.

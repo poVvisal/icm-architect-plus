@@ -74,23 +74,13 @@ All card paths are **repo-root relative**. Frontmatter `path:` is the single sou
 
 **Source of truth**
 
-- Code: store `path`, `anchor`, `public`, `depends_on`, `indirect_hits`, `does_not_hit`, `test_path`, and `last_verified` in YAML frontmatter (see `assets/templates/object.md`). Multiple cards may share one source file (e.g. two classes in one file). New cards use frontmatter; legacy `entity:` / prose-edge cards fail `map_check.py` by default unless `--allow-legacy` is passed.
+- Code: store `path`, `anchor`, `public`, `depends_on`, `indirect_hits`, `does_not_hit`, `test_path`, and `last_verified` in YAML frontmatter (see `assets/templates/object.md`). Multiple cards may share one source file.
 - `public: true` means: **exported symbol, API route, shared type, or anything used outside the module's own tests.**
-- **One home per fact:** store ONLY `depends_on:` in frontmatter; reverse `hits` are computed live by `impact.py` (no duplicated `hits:` list or parity check needed). `indirect_hits` and `does_not_hit` capture what `depends_on:` cannot: runtime links and obvious-but-wrong neighbors.
+- **One home per fact:** store ONLY `depends_on:` in frontmatter; reverse `hits` are computed live by `impact.py`. Depending on an existing uncarded file (such as a DTO or helper) emits a warning, not a failure; omitting a static import of another carded file fails `map_check.py`. `indirect_hits` and `does_not_hit` capture runtime links and obvious-but-wrong neighbors.
 - Markdown / mixed: the file that owns the fact. Cite path. If two notes disagree, pick one home and link.
 - If a comment and the code disagree, the code wins and the card says so.
 
-`status: verified` only with `last_verified` (updated after editing the mapped unit), a branch or commit, and a resolving `anchor`. `stale` is allowed. A confident wrong date is not. After regenerating `_index.md`, run `python -I map/_tools/map_check.py` from the repo root (writes `map/check.md`; fails by default on unmigrated legacy cards unless `--allow-legacy` is passed).
-
-## Migrating original-format maps
-
-Original `icm-architect` cards store `entity:` in frontmatter and prose `**Hits:**` / `**Does not hit:**` under `## If you change this`. Because `depends_on:` reverses the arrow direction, convert carefully:
-
-1. Rename `entity:` to `path:`, add YAML-quoted `anchor:`, explicit `public: true|false`, `depends_on: []`, `indirect_hits: []`, `does_not_hit: []`, `test_path: ""`, and `last_verified: YYYY-MM-DD`.
-2. **Flip `Hits` to `depends_on`:** for each `Hits` entry `B` on card `A`, add `A`'s path to **`B`'s `depends_on`** (not `B` to `A`'s).
-3. If `B` has no card, or the hit isn't a code dependency (events, DI, webhooks, config/env, DB migrations), put it in **`A`'s `indirect_hits`**.
-4. Move `Does not hit` to **`A`'s `does_not_hit`**.
-5. Remove the legacy prose `## If you change this` / `## Depends on` sections, then verify with `python -I map/_tools/map_check.py` from the repo root.
+`status: verified` only with `last_verified` (updated after editing the mapped unit), a branch or commit, and a resolving `anchor`. `stale` is allowed. A confident wrong date is not. After regenerating `_index.md`, run `python -I map/_tools/map_check.py` and `python -I map/_tools/links.py` from the repo root (writes `map/check.md`). Migrating an original-format map (`entity:` / prose `Hits:`)? See [references/migrate-legacy-map.md](migrate-legacy-map.md).
 
 ## Per-stack smallest check
 
@@ -136,7 +126,7 @@ Re-verify load-bearing claims against source before calling the slice done. Do n
 
 Only movements that actually run or are actually followed. Typical code set: auth, publish/push, hydrate/load, run/turn, promote/export. Typical vault set: ingest, revise, publish.
 
-Each process card: Input → Movement → Output; numbered steps with citations; `consumes` / `produces` as links to object cards; Hits / Does not hit.
+Each process card: Input → Movement → Output; numbered steps with anchor citations; `consumes` / `produces` links to object cards plus `indirect_hits` / `does_not_hit` in frontmatter.
 
 ### 4 — Change-impact index
 
@@ -148,14 +138,23 @@ Then walk it backwards. The index answers "I am changing X, what inside the tree
 
 After the first fill, check the load-bearing claims again (especially Hits / Does not hit). Wrong waterfalls are more expensive than missing cards.
 
+## Audit a change (diff-scoped)
+
+Given a PR or `git diff --name-only`, run from the repository root:
+1. Run `python -I map/_tools/impact.py <path> --diff -` (piping `git diff` via stdin, or pass `--diff <unified-diff-file>`) for each changed path.
+2. Read only the returned cards, changed slices, and imports (see `references/core.md`).
+3. On rename, update `anchor`, `last_verified`, and every affected `depends_on` entry in the same change.
+4. Run `python -I map/_tools/map_check.py` after updating cards and record `pass` or `fail: <reason>` in `map/check.md`.
+
 ## Object card (required sections)
 
 1. Frontmatter: `path`, YAML-quoted `anchor`, `public`, `depends_on`, `indirect_hits`, `does_not_hit`, `test_path`, `last_verified`
 2. One sentence: product name and code/file name if they differ
 3. Why this shape: the load-bearing why, not a field tour
-4. Connected to: owns / owned-by / joins / looks-like-but-is-not
-5. Surfaces: who reads/writes (apps, agents, people, none)
-6. See: the source file; at most one as-built page
+4. Shape & constraints: load-bearing invariants, key fields, or contracts an editor must not break
+5. Connected to: owns / owned-by / joins / looks-like-but-is-not
+6. Surfaces: who reads/writes (apps, agents, people, none)
+7. See: the source file; at most one as-built page
 
 ## Walk test (this form)
 

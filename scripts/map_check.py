@@ -16,10 +16,13 @@ assets/templates/ and generated _index.md / check.md):
      excluding node_modules, dist, build, .git, and lockfiles).
   4. Multiple cards may share one source file (e.g. two classes in one file); cards are
      keyed by card file path, never overwritten by source path.
-  5. Every `depends_on:` entry resolves to a real file AND has at least one object card.
-     Reverse `hits` are computed dynamically by `impact.py` — never duplicated in frontmatter.
-  6. `last_verified:` older than `--stale-days` (default 90) emits a warning (not a fail).
-  7. Unresolvable `test_path:` emits a warning (not a fail).
+  5. Every `depends_on:` entry resolves to a real file (error if missing); depending on an
+     existing uncarded file (e.g. a DTO or helper) emits a warning, not a failure.
+  6. Static imports in supported source files (.py, .js/.ts, .rs, .c/.cpp) that resolve to
+     another carded file MUST appear in `depends_on:` (fails if omitted, preventing false
+     `direct: 0` results).
+  7. `last_verified:` older than `--stale-days` (default 90) and unresolvable `test_path:`
+     emit warnings (not failures).
   8. Legacy cards (`entity:`, prose `## Depends on`, or prose `**Hits:**` / `**Does not hit:**`)
      FAIL by default until migrated to frontmatter. Pass `--allow-legacy` to downgrade legacy
      findings to warnings (`--strict` is retained as a backwards-compatible no-op alias).
@@ -29,6 +32,7 @@ Exit codes: 0 pass (including warnings), 1 fail, 2 usage/config error.
 Standard library only.
 """
 import argparse
+import ast
 import datetime as dt
 import os
 import re
@@ -58,6 +62,12 @@ FILE_TOKEN_RE = re.compile(
     r"([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+|[A-Za-z0-9_-]+\.[A-Za-z][A-Za-z0-9]{0,7})"
     r"(?::\d+)?"
     r"(?![A-Za-z0-9_./-])"
+)
+IMPORT_CHECK_EXTS = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".rs", ".c", ".h", ".cpp", ".hpp"}
+JS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+JS_IMPORT_RE = re.compile(
+    r"""(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|"""
+    r"""(?:require|import)\s*\(\s*['"]([^'"]+)['"]\s*\)"""
 )
 
 try:
@@ -366,6 +376,127 @@ def is_within_root(target: Path, root: Path) -> bool:
         return False
 
 
+def find_imported_card_targets(target_abs: Path, target_rel: str, repo_root: Path, known_targets: set):
+    """Return `(sorted_imported_targets, checked_bool)` for static imports matching carded files."""
+    ext = target_abs.suffix.lower()
+    if ext not in IMPORT_CHECK_EXTS or not target_abs.is_file():
+        return [], False
+
+    root_res = repo_root.resolve()
+    norm_to_key = {k.replace("\\", "/"): k for k in known_targets}
+    norm_self = target_rel.replace("\\", "/")
+    found = set()
+
+    def try_file(cand: Path):
+        try:
+            res = cand.resolve()
+            rel = res.relative_to(root_res).as_posix()
+        except (OSError, ValueError):
+            return
+        if rel != norm_self and rel in norm_to_key:
+            found.add(norm_to_key[rel])
+
+    try:
+        source = target_abs.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return [], False
+
+    if ext == ".py":
+        search_bases = [root_res, target_abs.parent.resolve()]
+        src_dir = root_res / "src"
+        if src_dir.is_dir():
+            search_bases.append(src_dir.resolve())
+        rel_parts = Path(norm_self).parts
+        if len(rel_parts) > 1:
+            top_dir = root_res / rel_parts[0]
+            if top_dir.is_dir():
+                search_bases.append(top_dir.resolve())
+        # Deduplicate bases preserving order
+        bases = list(dict.fromkeys(search_bases))
+
+        def try_py_mod(base: Path, mod_parts):
+            if not mod_parts:
+                return
+            p = base.joinpath(*mod_parts)
+            try_file(p.with_suffix(".py"))
+            try_file(p / "__init__.py")
+
+        try:
+            tree = ast.parse(source)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        parts = [x for x in alias.name.split(".") if x]
+                        for b in bases:
+                            try_py_mod(b, parts)
+                elif isinstance(node, ast.ImportFrom):
+                    mod_parts = [x for x in (node.module or "").split(".") if x]
+                    if node.level and node.level > 0:
+                        rel_base = target_abs.parent.resolve()
+                        for _ in range(node.level - 1):
+                            rel_base = rel_base.parent
+                        cand_bases = [rel_base]
+                    else:
+                        cand_bases = bases
+                    for b in cand_bases:
+                        if mod_parts:
+                            try_py_mod(b, mod_parts)
+                        for alias in node.names:
+                            if alias.name != "*":
+                                try_py_mod(b, mod_parts + [alias.name])
+        except SyntaxError:
+            for m in re.finditer(r"^\s*(?:from\s+([A-Za-z0-9_.]+)\s+import|import\s+([A-Za-z0-9_.]+))", source, re.M):
+                raw = (m.group(1) or m.group(2) or "").lstrip(".")
+                parts = [x for x in raw.split(".") if x]
+                for b in bases:
+                    try_py_mod(b, parts)
+
+    elif ext in JS_EXTS:
+        # Strip block and line comments before scanning imports
+        cleaned = re.sub(r"/\*.*?\*/", " ", source, flags=re.S)
+        cleaned = re.sub(r"//[^\n]*", "", cleaned)
+        for m in JS_IMPORT_RE.finditer(cleaned):
+            spec = m.group(1) or m.group(2) or ""
+            if not spec:
+                continue
+            cand_bases = [target_abs.parent] if spec.startswith(".") else [root_res, root_res / "src"]
+            specs = [spec]
+            # Handle TS ESM `.js` import pointing to `.ts`/`.tsx`
+            for j_ext in (".js", ".jsx", ".mjs", ".cjs"):
+                if spec.endswith(j_ext):
+                    stem = spec[: -len(j_ext)]
+                    specs.extend([stem + ".ts", stem + ".tsx"])
+            for b in cand_bases:
+                for sp in specs:
+                    p = b / sp
+                    try_file(p)
+                    for e in JS_EXTS:
+                        try_file(Path(str(p) + e))
+                        try_file(p / f"index{e}")
+
+    elif ext == ".rs":
+        cleaned = re.sub(r"/\*.*?\*/", " ", source, flags=re.S)
+        cleaned = re.sub(r"//[^\n]*", "", cleaned)
+        for m in re.finditer(r"\bmod\s+([A-Za-z0-9_]+)\s*;", cleaned):
+            name = m.group(1)
+            try_file(target_abs.parent / f"{name}.rs")
+            try_file(target_abs.parent / name / "mod.rs")
+        for m in re.finditer(r"\buse\s+crate::([A-Za-z0-9_:]+)", cleaned):
+            parts = [x for x in m.group(1).split("::") if x]
+            for end in range(len(parts), 0, -1):
+                p = (root_res / "src").joinpath(*parts[:end])
+                try_file(p.with_suffix(".rs"))
+                try_file(p / "mod.rs")
+
+    elif ext in {".c", ".h", ".cpp", ".hpp"}:
+        for m in re.finditer(r'^\s*#include\s+"([^"]+)"', source, re.M):
+            inc = m.group(1)
+            try_file(target_abs.parent / inc)
+            try_file(root_res / inc)
+
+    return sorted(found), True
+
+
 def anchor_matches_in_file(anchor: str, target_file: Path) -> bool:
     if not anchor:
         return False
@@ -540,16 +671,26 @@ def check_map(
                 warnings.append(msg)
 
         cards_by_target.setdefault(target_rel, []).append(rel_card)
-        parsed.append((rel_card, target_rel, depends))
+        parsed.append((rel_card, target_rel, target_abs, depends))
 
-    # Resolve every `depends_on:` link (single source of truth; reverse hits derived by impact.py)
-    for rel_card, _, depends in parsed:
+    # Resolve every `depends_on:` link and compare real imports against `depends_on:`
+    known_targets = set(cards_by_target.keys())
+    for rel_card, target_rel, target_abs, depends in parsed:
         for dep in depends:
             dep_abs = repo_root / dep
             if not is_within_root(dep_abs, repo_root) or not dep_abs.is_file():
                 errors.append(f"{rel_card}: depends_on target file missing ({dep})")
             elif dep not in cards_by_target:
-                errors.append(f"{rel_card}: depends_on target has no object card ({dep})")
+                warnings.append(
+                    f"{rel_card}: depends_on target has no object card ({dep}) — OK for uncarded DTOs/helpers"
+                )
+
+        if target_abs.is_file():
+            imported_targets, _ = find_imported_card_targets(target_abs, target_rel, repo_root, known_targets)
+            declared_norm = {d.replace("\\", "/") for d in depends}
+            for imp in imported_targets:
+                if imp.replace("\\", "/") not in declared_norm:
+                    errors.append(f"{rel_card}: imports carded file '{imp}' not listed in depends_on")
 
     if write_check and map_dir.is_dir():
         check_file = map_dir / "check.md"
@@ -638,7 +779,29 @@ def run_selftest() -> int:
         assert not errs_allow and len(warns_allow) >= 2, f"Expected --allow-legacy to pass with warnings, got errs={errs_allow}, warns={warns_allow}"
         (root / "map" / "objects" / "pay.md").unlink()
 
-        # 4. Unresolvable anchor + missing depends_on must FAIL
+        # 4. Depending on an existing uncarded file (e.g. DTO) must PASS with a warning
+        (root / "src" / "dto.py").write_text("class OrderDTO:\n    pass\n", encoding="utf-8")
+        (root / "map" / "objects" / "consumer.md").write_text(
+            '---\ntype: object\npath: src/consumer.py\nanchor: "def run("\n'
+            'public: true\ndepends_on: [src/shared.py, src/dto.py]\ndoes_not_hit: []\nlast_verified: 2026-12-31\n---\n\n# Consumer\n',
+            encoding="utf-8",
+        )
+        errs_dto, warns_dto = check_map(root / "map", root, write_check=True)
+        assert not errs_dto, f"Expected uncarded DTO dependency to pass with warning, got: {errs_dto}"
+        assert any("src/dto.py" in w and "no object card" in w for w in warns_dto), warns_dto
+
+        # 5. Undeclared import of another carded file must FAIL
+        (root / "src" / "importer.py").write_text("from src import shared\n\ndef call():\n    return shared\n", encoding="utf-8")
+        (root / "map" / "objects" / "importer.md").write_text(
+            '---\ntype: object\npath: src/importer.py\nanchor: "def call("\n'
+            'public: false\ndepends_on: []\nlast_verified: 2026-12-31\n---\n\n# Importer\n',
+            encoding="utf-8",
+        )
+        errs_imp, _ = check_map(root / "map", root, write_check=True)
+        assert any("imports carded file 'src/shared.py'" in e for e in errs_imp), errs_imp
+        (root / "map" / "objects" / "importer.md").unlink()
+
+        # 6. Unresolvable anchor + missing depends_on must FAIL
         (root / "map" / "objects" / "beta.md").write_text(
             '---\ntype: object\npath: src/shared.py\nanchor: "class Missing:"\n'
             'public: false\ndepends_on: [src/nope.py]\nlast_verified: 2026-12-31\n---\n\n# Beta\n',
@@ -647,7 +810,7 @@ def run_selftest() -> int:
         errs2, _ = check_map(root / "map", root, write_check=True)
         assert len(errs2) >= 2, f"Expected anchor + missing depends_on errors, got: {errs2}"
 
-    print("selftest: PASS (empty=fail, multi-card+comments=pass, map/_tools=pass, legacy=fail/allow, broken=fail)")
+    print("selftest: PASS (empty=fail, multi-card+comments=pass, map/_tools=pass, legacy=fail/allow, dto-warn=pass, undeclared-import=fail, broken=fail)")
     return 0
 
 

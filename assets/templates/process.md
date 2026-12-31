@@ -3,6 +3,8 @@ type: process   # System map verb card. The Context map process node is context-
 status: stub
 consumes: []
 produces: []
+indirect_hits: [] # runtime/external effects not captured by consumes/produces
+does_not_hit: [] # obvious-looking neighbors that are NOT affected by changing this process
 ---
 
 # {process-name}
@@ -19,12 +21,7 @@ produces: []
 
 ## Steps
 
-1. {Cite `{path}:{line}`.}
-
-## If you change this
-
-- **Hits:**
-- **Does not hit:**
+1. {Cite `{path}` -> `{anchor}`.}
 
 ## Surfaces
 

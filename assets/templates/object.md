@@ -21,6 +21,10 @@ last_verified: YYYY-MM-DD
 
 {The load-bearing why, not a field tour or edge list.}
 
+## Shape & constraints
+
+- {Load-bearing invariants, key fields, or contracts an editor must not break.}
+
 ## Connected to
 
 - **owns:**

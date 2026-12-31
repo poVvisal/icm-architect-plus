@@ -7,8 +7,9 @@ ROOT defaults to the folder that holds _tools/. Standard library only.
 
 Checks every .md file outside dot-folders, node_modules/, _archive/, _templates/, raw/ and any
 folder named with --skip:
-  - markdown links [text](path), .md paths in consumes: / produces: frontmatter, and import
-    lines such as @AGENTS.md (the one-line pointers CLAUDE.md and GEMINI.md hold).
+  - markdown links [text](path), .md paths in consumes: / produces: frontmatter, source paths in
+    depends_on: frontmatter (inline or multi-line YAML lists, graphed between object cards), and
+    import lines such as @AGENTS.md (the one-line pointers CLAUDE.md and GEMINI.md hold).
     Web links, #anchors, {placeholders} and [[wikilinks]] are not checked.
   - backticked paths in list items under an Inputs heading, relative to the file or to ROOT.
     A reference (every-run) input must exist; any other input passes if its folder exists,
@@ -62,6 +63,65 @@ def field(front, name):
     return v[1:-1] if len(v) > 1 and v[0] == v[-1] == "'" else v
 
 
+def strip_yaml_comment(raw):
+    in_s = in_d = esc = False
+    for idx, ch in enumerate(raw):
+        if esc:
+            esc = False
+            continue
+        if ch == "\\" and in_d:
+            esc = True
+            continue
+        if ch == "'" and not in_d:
+            in_s = not in_s
+        elif ch == '"' and not in_s:
+            in_d = not in_d
+        elif ch == "#" and not in_s and not in_d and (idx == 0 or raw[idx - 1].isspace()):
+            return raw[:idx].strip()
+    return raw.strip()
+
+
+def unquote(v):
+    v = v.strip()
+    if len(v) > 1 and v[0] == v[-1] == '"':
+        try:
+            return json.loads(v)
+        except ValueError:
+            return v[1:-1]
+    return v[1:-1] if len(v) > 1 and v[0] == v[-1] == "'" else v
+
+
+def list_field(front, name):
+    lines = front.splitlines()
+    for i, raw in enumerate(lines):
+        m = re.match(rf"^{name}:\s*(.*)$", raw)
+        if not m:
+            continue
+        rest = strip_yaml_comment(m.group(1))
+        if rest.startswith("[") and rest.endswith("]"):
+            inner = rest[1:-1].strip()
+            if not inner:
+                return []
+            parts = re.findall(r'"(?:\\.|[^"])*"|\'[^\']*\'|[^,]+', inner)
+            return [unquote(p) for p in parts if unquote(p)]
+        if rest == "":
+            items = []
+            for sub in lines[i + 1 :]:
+                sm = re.match(r"^\s*-\s+(.*)$", sub)
+                if sm:
+                    val = unquote(strip_yaml_comment(sm.group(1)))
+                    if val:
+                        items.append(val)
+                elif sub.strip() == "" or sub.strip().startswith("#"):
+                    continue
+                else:
+                    break
+            return items
+        val = unquote(rest)
+        return [val] if val else []
+    return []
+
+
 def lines_outside_fences(body):
     fence = None
     for line in body.splitlines():
@@ -110,12 +170,41 @@ def main():
             except ValueError:  # another drive
                 pass
 
+    parsed_files = []
+    cards_by_source = {}
     for f in files:
         rel = f.relative_to(root).as_posix()
         front, body = front_matter(f.read_text(encoding="utf-8-sig", errors="replace"))
+        parsed_files.append((f, rel, front, body))
+        src_path = (field(front, "path") or field(front, "entity")).strip()
+        if src_path and "{" not in src_path:
+            cards_by_source.setdefault(src_path.replace("\\", "/"), []).append(rel)
+
+    for f, rel, front, body in parsed_files:
         for m in LINK_KEYS.finditer(front):
             for target in re.findall(r"[^\s\[\],\"']+\.md\b", m.group(1)):
                 link(f, rel, target)
+        for dep in list_field(front, "depends_on"):
+            if "{" in dep or re.match(r"^[a-z]+:", dep):
+                continue
+            checked += 1
+            dep_norm = dep.replace("\\", "/")
+            matched_cards = cards_by_source.get(dep_norm, [])
+            for target_rel in matched_cards:
+                if target_rel != rel:
+                    edges.append((rel, target_rel))
+            dep_hits = [(root / dep).resolve(), (root.parent / dep).resolve(), (f.parent / dep).resolve()]
+            exists = any(h.exists() for h in dep_hits)
+            if not exists and not matched_cards:
+                broken.append(f"{rel}: depends_on `{dep}`")
+            elif dep.endswith(".md") and not matched_cards:
+                for h in dep_hits:
+                    if h.is_file() and h != f.resolve():
+                        try:
+                            edges.append((rel, h.relative_to(root).as_posix()))
+                        except ValueError:
+                            pass
+                        break
         title = field(front, "title")
         in_inputs = False
         for line in lines_outside_fences(body):
