@@ -4,10 +4,11 @@
 Usage:
     python -I _tools/budget.py <CONTEXT.md> [--root REPO_ROOT] [--limit 8000]
 
-Safety:
+Path resolution (matching links.py):
   - Resolves every backticked path under `## Inputs` and `## References` relative to
-    REPO_ROOT.
-  - Never follows symlinks or reads paths outside REPO_ROOT.
+    `CONTEXT.md`'s parent folder first (so `../` stage inputs resolve properly), then
+    falls back to REPO_ROOT.
+  - Strictly enforces ROOT safety: never follows symlinks or reads paths outside REPO_ROOT.
 
 Heuristic:
   - Uses `word_count * 1.3`, labeled `~N tokens (heuristic — code may run higher)`.
@@ -27,7 +28,6 @@ except Exception:
 
 
 def extract_section_paths(text: str, heading_names):
-    """Extract backticked paths inside list items under the specified level-2 headings."""
     paths = []
     in_section = False
     target_headings = {h.lower() for h in heading_names}
@@ -50,34 +50,47 @@ def estimate_tokens(text: str) -> int:
     return int(round(len(text.split()) * 1.3))
 
 
-def safe_resolve(rel_path: str, root: Path):
-    """Resolve `rel_path` strictly inside `root` without following symlinks outside."""
-    candidate = root / rel_path
-    if candidate.is_symlink():
+def safe_resolve(rel_path: str, ctx_dir: Path, root: Path):
+    """Try ctx_dir/rel_path first (supporting ../), then root/rel_path, staying strictly inside root."""
+    root_resolved = root.resolve()
+    candidates = [ctx_dir / rel_path, root_resolved / rel_path]
+    saw_escape = False
+    saw_symlink = False
+
+    for cand in candidates:
+        if cand.is_symlink():
+            saw_symlink = True
+            continue
+        try:
+            resolved = cand.resolve()
+            resolved.relative_to(root_resolved)
+        except ValueError:
+            saw_escape = True
+            continue
+        if resolved.is_file():
+            return resolved, None
+
+    if saw_symlink:
         return None, "symlink skipped (ROOT safety)"
-    try:
-        resolved = candidate.resolve()
-        resolved.relative_to(root.resolve())
-    except ValueError:
+    if saw_escape:
         return None, "path escapes ROOT (skipped)"
-    if not resolved.is_file():
-        return None, "not found"
-    return resolved, None
+    return None, "not found"
 
 
 def main():
     parser = argparse.ArgumentParser(description="Estimate token budget for a CONTEXT.md step.")
     parser.add_argument("context_file", help="Path to CONTEXT.md")
-    parser.add_argument("--root", default=".", help="Repository root for resolving Inputs/References (default: .)")
+    parser.add_argument("--root", default=".", help="Repository root (default: .)")
     parser.add_argument("--limit", type=int, default=8000, help="Token budget warning threshold (default: 8000)")
     args = parser.parse_args()
 
-    ctx_path = Path(args.context_file)
+    ctx_path = Path(args.context_file).resolve()
     repo_root = Path(args.root).resolve()
     if not ctx_path.is_file() or not repo_root.is_dir():
         print(f"usage error: context file ({ctx_path}) and --root ({repo_root}) must exist", file=sys.stderr)
         sys.exit(2)
 
+    ctx_dir = ctx_path.parent
     ctx_text = ctx_path.read_text(encoding="utf-8", errors="ignore")
     total_tokens = estimate_tokens(ctx_text)
     breakdown = [(str(ctx_path), total_tokens)]
@@ -88,7 +101,7 @@ def main():
         if rel in seen:
             continue
         seen.add(rel)
-        resolved, err = safe_resolve(rel, repo_root)
+        resolved, err = safe_resolve(rel, ctx_dir, repo_root)
         if err:
             warnings.append(f"{rel}: {err}")
             continue

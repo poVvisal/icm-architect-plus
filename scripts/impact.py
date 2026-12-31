@@ -1,32 +1,22 @@
 #!/usr/bin/env python3
-"""Query what a change to a file path or symbol would hit from object-card frontmatter.
+"""Compute what a change to a file path or symbol hits by scanning `depends_on:` across all cards.
 
 Usage:
-    python -I _tools/impact.py <repo-relative-path | symbol> [--map MAP_DIR] [--diff FILE|-]
+    python -I _tools/impact.py <repo-relative-path | symbol> [--map MAP_DIR] [--root REPO_ROOT] [--diff FILE|-]
 
-Lookup rules:
-  - Path match: matches card frontmatter `path:` exactly.
-  - Symbol lookup: if no exact `path:` matches, scans card `anchor:` fields (case-sensitive
-    substring match) and selects matching card(s).
+Single source of truth:
+  - Cards store ONLY `depends_on:` (never a duplicate `hits:` list).
+  - Reverse `direct` hits are computed live by finding every other card whose `depends_on:`
+    references the target path.
 
-Output format (fixed, parseable):
-    card: <card_path>
-    path: <target_path>
-    direct: <count> [<path1>, <path2>, ...]
-    indirect: <count> [<item1>, ...]
-    gate: public — check signature/return/state/side effects in the diff   (or internal)
-    test_path: <test_path or none>
-
-With `--diff <unified-diff-file>` (or `--diff -` for stdin):
-  - Parses unified diff hunks (`@@ ... +start,count @@`) for the target path.
-  - If a changed hunk overlaps the card's `anchor:` line inside `--root`, prints:
-      gate: public signature changed -> full blast radius
+Signature gate with `--diff <unified-diff-file | ->`:
+  - Checks the full signature window (from the `anchor:` line through its closing `):` / `{` / `;`,
+    up to 12 lines), so multi-line parameter changes trigger escalation.
 
 Exit codes: 0 success (even with warnings), 2 usage/config error.
 Standard library only.
 """
 import argparse
-import os
 import re
 import sys
 from pathlib import Path
@@ -36,7 +26,6 @@ try:
 except Exception:
     pass
 
-# Reuse frontmatter & card discovery helpers from sibling map_check.py
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
@@ -44,7 +33,6 @@ import map_check  # noqa: E402
 
 
 def parse_unified_diff_lines(diff_text: str):
-    """Return dict mapping repo-relative file path -> set of changed new-file line numbers."""
     changed = {}
     cur_file = None
     cur_line = None
@@ -73,24 +61,41 @@ def parse_unified_diff_lines(diff_text: str):
     return changed
 
 
-def anchor_line_numbers(anchor: str, file_path: Path):
+def signature_window_lines(anchor: str, file_path: Path, max_span: int = 12):
+    """Return all line numbers covering a possibly multi-line declaration starting at `anchor`."""
     if not anchor or not file_path.is_file():
         return set()
-    hits = set()
     try:
         lines = file_path.read_text(encoding="utf-8", errors="ignore").splitlines()
     except OSError:
         return set()
+
+    window = set()
     for idx, text in enumerate(lines, 1):
-        if anchor in text:
-            hits.add(idx)
-        else:
+        matched = anchor in text
+        if not matched:
             try:
-                if re.search(anchor, text):
-                    hits.add(idx)
+                matched = re.search(anchor, text) is not None
             except re.error:
-                pass
-    return hits
+                matched = False
+        if not matched:
+            continue
+
+        # Expand through closing delimiter of signature if opened on this line or spanning lines
+        paren_depth = text.count("(") - text.count(")")
+        window.add(idx)
+        for j in range(idx + 1, min(len(lines) + 1, idx + max_span)):
+            if paren_depth <= 0 and (
+                text.rstrip().endswith((":", "{", ";")) or "=>" in text
+            ):
+                break
+            nxt = lines[j - 1]
+            window.add(j)
+            paren_depth += nxt.count("(") - nxt.count(")")
+            if paren_depth <= 0 and nxt.rstrip().endswith((":", "{", ";")):
+                break
+            text = nxt
+    return window
 
 
 def format_list(items):
@@ -98,7 +103,7 @@ def format_list(items):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Show change impact for a file path or symbol.")
+    parser = argparse.ArgumentParser(description="Show computed change impact for a file path or symbol.")
     parser.add_argument("query", help="Repo-relative file path or symbol substring matching anchor:")
     parser.add_argument("--map", dest="map_dir", default="map", help="Path to map directory (default: map)")
     parser.add_argument("--root", default=".", help="Repository root (default: .)")
@@ -112,7 +117,20 @@ def main():
         sys.exit(2)
 
     cards = map_check.find_cards(map_dir)
-    matches = [c for c in cards if str(c[1].get("path", "")).strip() == args.query]
+
+    # Pre-compute reverse lookup: target_path -> sorted unique list of dependent source paths
+    reverse_deps = {}
+    for card_path, fm, body in cards:
+        src_path, _ = map_check.resolve_card_target(fm)
+        if not src_path:
+            continue
+        deps = fm.get("depends_on") if isinstance(fm.get("depends_on"), list) else map_check.parse_legacy_depends(body)
+        for d in deps:
+            d = str(d).strip()
+            if d:
+                reverse_deps.setdefault(d, set()).add(src_path)
+
+    matches = [c for c in cards if map_check.resolve_card_target(c[1])[0] == args.query]
     if not matches:
         matches = [c for c in cards if args.query in str(c[1].get("anchor", ""))]
 
@@ -133,23 +151,19 @@ def main():
         diff_lines_by_file = parse_unified_diff_lines(diff_text)
 
     for card_path, fm, body in matches:
-        target_path = str(fm.get("path", "")).strip()
+        target_path, _ = map_check.resolve_card_target(fm)
         anchor = str(fm.get("anchor", "")).strip()
         is_public = bool(fm.get("public", False))
-        hits = fm.get("hits") if isinstance(fm.get("hits"), list) else []
-        indirect = fm.get("indirect_hits") if isinstance(fm.get("indirect_hits"), list) else []
+        direct = sorted(reverse_deps.get(target_path, set()))
+        indirect = [str(i) for i in (fm.get("indirect_hits") if isinstance(fm.get("indirect_hits"), list) else [])]
+        does_not_hit = [str(x) for x in (fm.get("does_not_hit") if isinstance(fm.get("does_not_hit"), list) else [])]
         test_path = str(fm.get("test_path", "")).strip() or "none"
-
-        if not isinstance(fm.get("hits"), list):
-            _, leg_hits = map_check.parse_legacy_edges(body)
-            if leg_hits:
-                hits = leg_hits
 
         if is_public:
             if diff_lines_by_file is not None:
                 touched = diff_lines_by_file.get(target_path, set())
-                a_lines = anchor_line_numbers(anchor, repo_root / target_path)
-                if touched and a_lines and (touched & a_lines):
+                sig_lines = signature_window_lines(anchor, repo_root / target_path)
+                if touched and sig_lines and (touched & sig_lines):
                     gate = "public signature changed -> full blast radius"
                 else:
                     gate = "public — check signature/return/state/side effects in the diff"
@@ -161,8 +175,9 @@ def main():
         rel_card = str(card_path.relative_to(map_dir)) if map_check.is_within_root(card_path, map_dir) else str(card_path)
         print(f"card: {rel_card}")
         print(f"path: {target_path}")
-        print(f"direct: {len(hits)} {format_list([str(h) for h in hits])}")
-        print(f"indirect: {len(indirect)} {format_list([str(i) for i in indirect])}")
+        print(f"direct: {len(direct)} {format_list(direct)}")
+        print(f"indirect: {len(indirect)} {format_list(indirect)}")
+        print(f"does_not_hit: {format_list(does_not_hit)}")
         print(f"gate: {gate}")
         print(f"test_path: {test_path}")
         if len(matches) > 1:

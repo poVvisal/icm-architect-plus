@@ -126,5 +126,5 @@ Then run the form's own checks, in its reference. If a step fails, fix the struc
 Given a PR or `git diff --name-only`:
 1. Run `python -I _tools/impact.py <path> --diff -` (piping `git diff` via stdin, or pass `--diff <unified-diff-file>`) for each changed path.
 2. Read only the returned cards, changed slices, and imports (see `references/core.md`).
-3. On rename, update `anchor`, `last_verified`, and every affected `depends_on` / `hits` entry in the same change.
+3. On rename, update `anchor`, `last_verified`, and every affected `depends_on` entry in the same change.
 4. Run `python -I _tools/map_check.py` after updating cards and record `pass` or `fail: <reason>` in `check.md`.

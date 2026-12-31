@@ -6,9 +6,9 @@ status: stub
 path: {repo/root/relative/path}
 anchor: "{symbol_or_signature}" # always YAML-quote the rg pattern, e.g. "def charge("
 public: false
-depends_on: []
-hits: []
-indirect_hits: [] # prose only (events, DI, API routes, config/env, DB migrations) — not parity-checked
+depends_on: [] # single source of truth; reverse hits are computed by impact.py
+indirect_hits: [] # prose only (events, DI, API routes, config/env, DB migrations)
+does_not_hit: [] # obvious-looking neighbors that are NOT affected by changing this unit
 test_path: "" # repo-root relative test file path; command recipe lives in references/system-map.md
 last_verified: YYYY-MM-DD
 ---

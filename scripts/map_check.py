@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify system-map object cards: path existence, anchors, parity, and staleness.
+"""Verify system-map object cards: path/entity existence, anchors, depends_on links, and staleness.
 
 Usage:
     python -I _tools/map_check.py [MAP_DIR] [--root REPO_ROOT] [--strict] [--stale-days 90]
@@ -7,18 +7,18 @@ Usage:
 
 Checks every object card (*.md with frontmatter `type: object`, skipping templates under
 assets/templates/ and generated _index.md / check.md):
-  1. Card's own `path:` exists under REPO_ROOT.
-  2. Card's `anchor:` resolves (>= 1 match) inside `path:` using `rg` (or Python/grep
+  1. Fails (exit 1) if no object cards are found (empty map never silently passes).
+  2. Card's own `path:` (or legacy `entity:` in compat mode) exists under REPO_ROOT.
+  3. Card's `anchor:` resolves (>= 1 match) inside `path:` using `rg` (or Python/grep
      fallback excluding node_modules, dist, build, .git, and lockfiles).
-  3. Every `depends_on:` and `hits:` entry resolves to a real file AND has a card with
-     frontmatter whose `path:` matches.
-  4. Reverse-edge parity holds strictly for `depends_on` <-> `hits` (`indirect_hits` is
-     human-readable prose and is NOT parity-checked).
-  5. `last_verified:` older than `--stale-days` (default 90) emits a warning (not a fail).
-  6. Missing `test_path:` emits a warning (not a fail).
-  7. Legacy compat mode: cards lacking frontmatter edges fall back to parsing legacy
-     prose headings (`## Depends on` / `## If you change this`) and warn "migrate to
-     frontmatter". With `--strict`, any legacy card fails.
+  4. Multiple cards may share one source file (e.g. two classes in one file); cards are
+     keyed by card file path, never overwritten by source path.
+  5. Every `depends_on:` entry resolves to a real file AND has at least one object card.
+     Reverse `hits` are computed dynamically by `impact.py` — never duplicated in frontmatter.
+  6. `last_verified:` older than `--stale-days` (default 90) emits a warning (not a fail).
+  7. Missing `test_path:` emits a warning (not a fail).
+  8. Legacy compat mode: cards using `entity:` or prose `## Depends on` headings warn
+     "migrate to frontmatter". With `--strict`, any legacy card fails.
 
 Writes `check.md` beside the map directory (`pass` or `fail: <reason>`).
 Exit codes: 0 pass (including warnings), 1 fail, 2 usage/config error.
@@ -107,7 +107,6 @@ def parse_frontmatter(text: str):
             data[key] = items if items else ""
             i = j
         else:
-            # Strip trailing inline comment only if unquoted
             if rest[0] not in ('"', "'"):
                 rest = re.split(r"\s+#", rest, maxsplit=1)[0].strip()
             val = strip_quotes(rest)
@@ -121,30 +120,20 @@ def parse_frontmatter(text: str):
     return data, body, True
 
 
-def parse_legacy_edges(body: str):
-    """Compat parser for pre-frontmatter cards using `## Depends on` / `Hits:` prose."""
-    depends, hits = [], []
+def parse_legacy_depends(body: str):
+    """Compat parser for pre-frontmatter cards using `## Depends on` prose."""
+    depends = []
     section = None
     for line in body.splitlines():
         hm = re.match(r"^##\s+(.+)$", line.strip())
         if hm:
-            title = hm.group(1).lower()
-            if "depends on" in title:
-                section = "depends"
-            elif "if you change this" in title:
-                section = "change"
-            else:
-                section = None
+            section = "depends" if "depends on" in hm.group(1).lower() else None
             continue
         if section == "depends":
             for path in re.findall(r"`([^`\s]+)`", line):
                 if "/" in path or "." in path:
                     depends.append(path)
-        elif section == "change" and "**hits" in line.lower():
-            for path in re.findall(r"`([^`\s]+)`", line):
-                if "/" in path or "." in path:
-                    hits.append(path)
-    return depends, hits
+    return depends
 
 
 def is_within_root(target: Path, root: Path) -> bool:
@@ -156,7 +145,6 @@ def is_within_root(target: Path, root: Path) -> bool:
 
 
 def anchor_matches_in_file(anchor: str, target_file: Path) -> bool:
-    """Resolve `anchor` inside `target_file` using `rg` if available, else Python fallback."""
     if not anchor:
         return False
     if shutil.which("rg"):
@@ -167,14 +155,12 @@ def anchor_matches_in_file(anchor: str, target_file: Path) -> bool:
         )
         if res.returncode == 0:
             return True
-        # Retry as regex pattern if fixed-string didn't match
         res_re = subprocess.run(
             ["rg", "-q", "--", anchor, str(target_file)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
         return res_re.returncode == 0
-    # Python fallback (never walks excluded dirs/files)
     if target_file.name in EXCLUDE_FILES or any(p in EXCLUDE_DIRS for p in target_file.parts):
         return False
     try:
@@ -214,13 +200,23 @@ def find_cards(map_dir: Path):
             fm, body, has_fm = parse_frontmatter(text)
             if not has_fm:
                 continue
-            if fm.get("type") == "object" or "path" in fm:
-                # Skip unfilled template placeholders like {path}
-                raw_path = str(fm.get("path", "")).strip()
+            if fm.get("type") == "object" or "path" in fm or "entity" in fm:
+                raw_path = str(fm.get("path") or fm.get("entity") or "").strip()
                 if raw_path.startswith("{") and raw_path.endswith("}"):
                     continue
                 cards.append((p, fm, body))
     return cards
+
+
+def resolve_card_target(fm: dict):
+    """Return (target_path, is_legacy_entity)."""
+    p = str(fm.get("path", "")).strip()
+    if p:
+        return p, False
+    ent = str(fm.get("entity", "")).strip()
+    if ent:
+        return ent, True
+    return "", False
 
 
 def check_map(map_dir: Path, repo_root: Path, strict: bool = False, stale_days: int = 90, write_check: bool = True):
@@ -228,18 +224,26 @@ def check_map(map_dir: Path, repo_root: Path, strict: bool = False, stale_days: 
     warnings = []
     cards = find_cards(map_dir)
     if not cards:
-        warnings.append(f"No object cards found under {map_dir}")
+        errors.append(f"No object cards found under {map_dir}")
 
     today = dt.date.today()
-    by_path = {}
+    # Map target_path -> list of card rel paths (allows multiple cards per source file)
+    cards_by_target = {}
     parsed = []
 
     for card_path, fm, body in cards:
         rel_card = str(card_path.relative_to(map_dir)) if is_within_root(card_path, map_dir) else str(card_path)
-        target_rel = str(fm.get("path", "")).strip()
+        target_rel, is_legacy_entity = resolve_card_target(fm)
         if not target_rel:
-            errors.append(f"{rel_card}: missing frontmatter `path:`")
+            errors.append(f"{rel_card}: missing frontmatter `path:` (or legacy `entity:`)")
             continue
+
+        if is_legacy_entity:
+            msg = f"{rel_card}: uses legacy `entity:` field — migrate to `path:`"
+            if strict:
+                errors.append(msg)
+            else:
+                warnings.append(msg)
 
         target_abs = repo_root / target_rel
         if not is_within_root(target_abs, repo_root):
@@ -256,14 +260,12 @@ def check_map(map_dir: Path, repo_root: Path, strict: bool = False, stale_days: 
             elif not anchor_matches_in_file(anchor, target_abs):
                 errors.append(f"{rel_card}: anchor unresolved in {target_rel} ({anchor!r})")
 
-        # test_path existence warning (not a fail)
         test_path = str(fm.get("test_path", "")).strip()
         if test_path and not (test_path.startswith("{") and test_path.endswith("}")):
             test_abs = repo_root / test_path
             if not is_within_root(test_abs, repo_root) or not test_abs.exists():
                 warnings.append(f"{rel_card}: test_path not found ({test_path})")
 
-        # staleness warning (not a fail)
         lv = str(fm.get("last_verified", "")).strip()
         if lv and not lv.startswith("{"):
             try:
@@ -276,63 +278,43 @@ def check_map(map_dir: Path, repo_root: Path, strict: bool = False, stale_days: 
         else:
             warnings.append(f"{rel_card}: missing last_verified date")
 
-        has_modern_edges = isinstance(fm.get("depends_on"), list) or isinstance(fm.get("hits"), list)
-        if has_modern_edges:
-            depends = [str(x).strip() for x in (fm.get("depends_on") or []) if str(x).strip()]
-            hits = [str(x).strip() for x in (fm.get("hits") or []) if str(x).strip()]
+        if isinstance(fm.get("depends_on"), list):
+            depends = [str(x).strip() for x in fm["depends_on"] if str(x).strip()]
         else:
-            leg_dep, leg_hits = parse_legacy_edges(body)
-            if leg_dep or leg_hits:
-                msg = f"{rel_card}: legacy prose edges detected — migrate to frontmatter"
+            leg_dep = parse_legacy_depends(body)
+            if leg_dep:
+                msg = f"{rel_card}: legacy prose `## Depends on` detected — migrate to frontmatter"
                 if strict:
                     errors.append(msg)
                 else:
                     warnings.append(msg)
-                depends, hits = leg_dep, leg_hits
+                depends = leg_dep
             else:
-                depends, hits = [], []
+                depends = []
 
-        by_path[target_rel] = (rel_card, depends, hits)
-        parsed.append((rel_card, target_rel, depends, hits))
+        cards_by_target.setdefault(target_rel, []).append(rel_card)
+        parsed.append((rel_card, target_rel, depends))
 
-    # Edge resolution + reverse-edge parity (`depends_on` <-> `hits` only)
-    for rel_card, src_path, depends, hits in parsed:
+    # Resolve every `depends_on:` link (single source of truth; reverse hits derived by impact.py)
+    for rel_card, _, depends in parsed:
         for dep in depends:
             dep_abs = repo_root / dep
             if not is_within_root(dep_abs, repo_root) or not dep_abs.is_file():
                 errors.append(f"{rel_card}: depends_on target file missing ({dep})")
-            elif dep not in by_path:
+            elif dep not in cards_by_target:
                 errors.append(f"{rel_card}: depends_on target has no object card ({dep})")
-            else:
-                dep_card, _, dep_hits = by_path[dep]
-                if src_path not in dep_hits:
-                    errors.append(
-                        f"parity mismatch: {src_path} depends_on {dep}, but {dep_card} does not list {src_path} in hits"
-                    )
-        for hit in hits:
-            hit_abs = repo_root / hit
-            if not is_within_root(hit_abs, repo_root) or not hit_abs.is_file():
-                errors.append(f"{rel_card}: hits target file missing ({hit})")
-            elif hit not in by_path:
-                errors.append(f"{rel_card}: hits target has no object card ({hit})")
-            else:
-                hit_card, hit_depends, _ = by_path[hit]
-                if src_path not in hit_depends:
-                    errors.append(
-                        f"parity mismatch: {src_path} lists {hit} in hits, but {hit_card} does not list {src_path} in depends_on"
-                    )
 
     if write_check and map_dir.is_dir():
         check_file = map_dir / "check.md"
         if errors:
-            body_lines = [f"fail: {errors[0]}", ""]
-            body_lines += [f"- ERROR: {e}" for e in errors]
-            body_lines += [f"- WARN: {w}" for w in warnings]
-            check_file.write_text("\n".join(body_lines) + "\n", encoding="utf-8")
+            lines = [f"fail: {errors[0]}", ""]
+            lines += [f"- ERROR: {e}" for e in errors]
+            lines += [f"- WARN: {w}" for w in warnings]
+            check_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
         else:
-            body_lines = ["pass", ""]
-            body_lines += [f"- WARN: {w}" for w in warnings]
-            check_file.write_text("\n".join(body_lines) + "\n", encoding="utf-8")
+            lines = ["pass", ""]
+            lines += [f"- WARN: {w}" for w in warnings]
+            check_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     return errors, warnings
 
@@ -342,34 +324,42 @@ def run_selftest() -> int:
         root = Path(tmp)
         (root / "src").mkdir()
         (root / "map" / "objects").mkdir(parents=True)
-        (root / "src" / "a.py").write_text("class ServiceA:\n    pass\n", encoding="utf-8")
-        (root / "src" / "b.py").write_text("class RepoB:\n    pass\n", encoding="utf-8")
+        # Empty map must FAIL
+        errs0, _ = check_map(root / "map", root, strict=True, write_check=True)
+        assert errs0, "Expected empty map to fail"
 
-        # Case 1: symmetric valid edges -> must exit 0
-        (root / "map" / "objects" / "service-a.md").write_text(
-            '---\ntype: object\npath: src/a.py\nanchor: "class ServiceA:"\n'
-            'public: true\ndepends_on: [src/b.py]\nhits: []\nlast_verified: 2026-12-31\n---\n\n# ServiceA\n',
+        # Two classes in ONE file + another file depending on it
+        (root / "src" / "shared.py").write_text("class Alpha:\n    pass\n\nclass Beta:\n    pass\n", encoding="utf-8")
+        (root / "src" / "consumer.py").write_text("def run():\n    pass\n", encoding="utf-8")
+
+        (root / "map" / "objects" / "alpha.md").write_text(
+            '---\ntype: object\npath: src/shared.py\nanchor: "class Alpha:"\n'
+            'public: true\ndepends_on: []\ndoes_not_hit: []\nlast_verified: 2026-12-31\n---\n\n# Alpha\n',
             encoding="utf-8",
         )
-        (root / "map" / "objects" / "repo-b.md").write_text(
-            '---\ntype: object\npath: src/b.py\nanchor: "class RepoB:"\n'
-            'public: false\ndepends_on: []\nhits: [src/a.py]\nlast_verified: 2026-12-31\n---\n\n# RepoB\n',
+        (root / "map" / "objects" / "beta.md").write_text(
+            '---\ntype: object\npath: src/shared.py\nanchor: "class Beta:"\n'
+            'public: false\ndepends_on: []\ndoes_not_hit: []\nlast_verified: 2026-12-31\n---\n\n# Beta\n',
             encoding="utf-8",
         )
-        errs, _ = check_map(root / "map", root, strict=True, write_check=True)
-        assert not errs, f"Expected pass on valid symmetric map, got: {errs}"
-        assert (root / "map" / "check.md").read_text(encoding="utf-8").startswith("pass")
+        (root / "map" / "objects" / "consumer.md").write_text(
+            '---\ntype: object\npath: src/consumer.py\nanchor: "def run("\n'
+            'public: true\ndepends_on: [src/shared.py]\ndoes_not_hit: []\nlast_verified: 2026-12-31\n---\n\n# Consumer\n',
+            encoding="utf-8",
+        )
+        errs1, _ = check_map(root / "map", root, strict=True, write_check=True)
+        assert not errs1, f"Expected valid multi-card map to pass, got: {errs1}"
 
-        # Case 2: broken parity + unresolvable anchor -> must fail
-        (root / "map" / "objects" / "repo-b.md").write_text(
-            '---\ntype: object\npath: src/b.py\nanchor: "class DoesNotExist:"\n'
-            'public: false\ndepends_on: []\nhits: []\nlast_verified: 2026-12-31\n---\n\n# RepoB\n',
+        # Unresolvable anchor + missing depends_on must FAIL
+        (root / "map" / "objects" / "beta.md").write_text(
+            '---\ntype: object\npath: src/shared.py\nanchor: "class Missing:"\n'
+            'public: false\ndepends_on: [src/nope.py]\nlast_verified: 2026-12-31\n---\n\n# Beta\n',
             encoding="utf-8",
         )
         errs2, _ = check_map(root / "map", root, strict=True, write_check=True)
-        assert len(errs2) >= 2, f"Expected anchor + parity failures, got: {errs2}"
-        assert (root / "map" / "check.md").read_text(encoding="utf-8").startswith("fail:")
-    print("selftest: PASS (symmetric=0, broken+anchor=fail)")
+        assert len(errs2) >= 2, f"Expected anchor + missing depends_on errors, got: {errs2}"
+
+    print("selftest: PASS (empty=fail, multi-card=pass, broken=fail)")
     return 0
 
 
@@ -377,7 +367,7 @@ def main():
     parser = argparse.ArgumentParser(description="Validate system-map object cards.")
     parser.add_argument("map_dir", nargs="?", default="map", help="Path to map directory (default: map)")
     parser.add_argument("--root", default=".", help="Repository root for resolving card paths (default: .)")
-    parser.add_argument("--strict", action="store_true", help="Fail on legacy prose-edge cards")
+    parser.add_argument("--strict", action="store_true", help="Fail on legacy entity:/prose cards")
     parser.add_argument("--stale-days", type=int, default=90, help="Warn if last_verified is older than N days")
     parser.add_argument("--selftest", action="store_true", help="Run built-in smoke test and exit")
     args = parser.parse_args()

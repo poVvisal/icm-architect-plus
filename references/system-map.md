@@ -74,9 +74,9 @@ All card paths are **repo-root relative**. Frontmatter `path:` is the single sou
 
 **Source of truth**
 
-- Code: store `path`, `anchor`, `public`, `depends_on`, `hits`, `indirect_hits`, `test_path`, and `last_verified` in YAML frontmatter (see `assets/templates/object.md`). New cards use frontmatter; compat mode in `map_check.py` is for unmigrated maps only.
+- Code: store `path`, `anchor`, `public`, `depends_on`, `indirect_hits`, `does_not_hit`, `test_path`, and `last_verified` in YAML frontmatter (see `assets/templates/object.md`). Multiple cards may share one source file (e.g. two classes in one file). New cards use frontmatter; compat mode in `map_check.py` is for unmigrated maps only.
 - `public: true` means: **exported symbol, API route, shared type, or anything used outside the module's own tests.**
-- Only `depends_on` <-> `hits` is parity-checked; `indirect_hits` is prose-only (events, DI, API routes, config/env, DB migrations) and is not parity-checked.
+- **One home per fact:** store ONLY `depends_on:` in frontmatter; reverse `hits` are computed live by `impact.py` (no duplicated `hits:` list or parity check needed). `indirect_hits` and `does_not_hit` capture what `depends_on:` cannot: runtime links and obvious-but-wrong neighbors.
 - Markdown / mixed: the file that owns the fact. Cite path. If two notes disagree, pick one home and link.
 - If a comment and the code disagree, the code wins and the card says so.
 
@@ -138,7 +138,7 @@ After the first fill, check the load-bearing claims again (especially Hits / Doe
 
 ## Object card (required sections)
 
-1. Frontmatter: `path`, YAML-quoted `anchor`, `public`, `depends_on`, `hits`, `indirect_hits`, `test_path`, `last_verified`
+1. Frontmatter: `path`, YAML-quoted `anchor`, `public`, `depends_on`, `indirect_hits`, `does_not_hit`, `test_path`, `last_verified`
 2. One sentence: product name and code/file name if they differ
 3. Why this shape: the load-bearing why, not a field tour
 4. Connected to: owns / owned-by / joins / looks-like-but-is-not
