@@ -12,23 +12,25 @@ Checks every object card (*.md with frontmatter `type: object`, skipping templat
 assets/templates/ and generated _index.md / check.md):
   1. Fails (exit 1) if no object cards are found (empty map never silently passes).
   2. Card's own `path:` (or legacy `entity:` with `--allow-legacy`) exists under REPO_ROOT.
-  3. Card's `anchor:` resolves (>= 1 match) inside `path:` using `rg` (or Python fallback
-     excluding node_modules, dist, build, .git, and lockfiles).
+  3. Card's `anchor:` resolves (>= 1 match) inside `path:` with comments stripped
+     (so commented-out symbols never falsely satisfy an anchor check).
   4. Multiple cards may share one source file (e.g. two classes in one file); cards are
      keyed by card file path, never overwritten by source path.
   5. Every `depends_on:` entry resolves to a real file (error if missing); depending on an
      existing uncarded file (e.g. a DTO or helper) emits a warning, not a failure.
   6. Static imports in supported source files (.py, .js/.ts, .rs, .c/.cpp) that resolve to
      another carded file MUST appear in `depends_on:` (fails if omitted, preventing false
-     `direct: 0` results). Unsupported file extensions and unresolvable import styles
-     (JS/TS `@/` or `~/` path aliases, dynamic `import()`/`require()`, Python `importlib`/
-     `__import__` or syntax-error fallback, Rust `use super::`/`self::`) emit per-card
-     warnings plus a one-line `unverified:` summary in stdout and `check.md`.
+     `direct: 0` results). JS/TS resolves `tsconfig.json` / `jsconfig.json` `paths` and
+     `baseUrl`; unsupported file extensions and unresolvable import styles (unresolved
+     non-relative JS/TS imports not declared in `package.json`, dynamic `import()`/`require()`,
+     Python `importlib`/`__import__` or syntax-error fallback, Rust `use super::`/`self::`)
+     emit per-card warnings plus a one-line `unverified:` summary in stdout and `check.md`.
+     Pass `--strict` to fail (exit 1) on any card with unverifiable imports.
   7. `last_verified:` older than `--stale-days` (default 90) and unresolvable `test_path:`
      emit warnings (not failures).
   8. Legacy cards (`entity:`, prose `## Depends on`, or prose `**Hits:**` / `**Does not hit:**`)
      FAIL by default until migrated to frontmatter. Pass `--allow-legacy` to downgrade legacy
-     findings to warnings (`--strict` is retained as a backwards-compatible no-op alias).
+     findings to warnings.
      Qualified prose lines (e.g. `` `refund.py` unless the currency changes ``) never lose their
      caveat: file targets stay direct hits and the raw line is preserved in `indirect_hits` /
      `does_not_hit`.
@@ -40,6 +42,7 @@ Standard library only.
 import argparse
 import ast
 import datetime as dt
+import json
 import os
 import re
 import shutil
@@ -79,6 +82,20 @@ JS_DYNAMIC_IMPORT_RE = re.compile(
     r"""(?<![.\w])(?:require|import)\s*\(\s*(?!['"\s]*\))(?!['"])"""
 )
 RUST_REL_USE_RE = re.compile(r"\buse\s+(?:super|self)::")
+HASH_COMMENT_EXTS = {".py", ".sh", ".bash", ".zsh", ".rb", ".pl", ".r", ".yaml", ".yml", ".toml"}
+SLASH_COMMENT_EXTS = {
+    ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".rs", ".c", ".h", ".cpp", ".hpp",
+    ".go", ".java", ".kt", ".cs", ".swift", ".php", ".css", ".scss",
+}
+HTML_COMMENT_EXTS = {".md", ".html", ".htm", ".xml", ".svg", ".vue", ".svelte"}
+NODE_BUILTINS = {
+    "assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants",
+    "crypto", "dgram", "diagnostics_channel", "dns", "domain", "events", "fs", "http",
+    "http2", "https", "inspector", "module", "net", "os", "path", "perf_hooks", "process",
+    "punycode", "querystring", "readline", "repl", "stream", "string_decoder", "sys",
+    "test", "timers", "tls", "trace_events", "tty", "url", "util", "v8", "vm", "wasi",
+    "worker_threads", "zlib",
+}
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -386,7 +403,186 @@ def is_within_root(target: Path, root: Path) -> bool:
         return False
 
 
-def inspect_imported_card_targets(target_abs: Path, target_rel: str, repo_root: Path, known_targets: set):
+def strip_comments(content: str, ext: str) -> str:
+    """Strip comments while preserving string literals and newlines for comment-safe anchor matching."""
+    ext = ext.lower()
+    if ext in HTML_COMMENT_EXTS:
+        return re.sub(r"<!--.*?-->", "", content, flags=re.S)
+    if ext not in SLASH_COMMENT_EXTS and ext not in HASH_COMMENT_EXTS:
+        return content
+
+    out = []
+    n = len(content)
+    i = 0
+    if ext in SLASH_COMMENT_EXTS:
+        quote = None
+        while i < n:
+            ch = content[i]
+            if quote:
+                out.append(ch)
+                if ch == "\\" and i + 1 < n:
+                    out.append(content[i + 1])
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+                i += 1
+            else:
+                if ch in ('"', "'", "`"):
+                    quote = ch
+                    out.append(ch)
+                    i += 1
+                elif ch == "/" and i + 1 < n and content[i + 1] == "/":
+                    i += 2
+                    while i < n and content[i] != "\n":
+                        i += 1
+                elif ch == "/" and i + 1 < n and content[i + 1] == "*":
+                    i += 2
+                    while i + 1 < n and not (content[i] == "*" and content[i + 1] == "/"):
+                        if content[i] == "\n":
+                            out.append("\n")
+                        i += 1
+                    i = min(n, i + 2)
+                else:
+                    out.append(ch)
+                    i += 1
+        return "".join(out)
+
+    # HASH_COMMENT_EXTS
+    quote = None
+    triple = False
+    while i < n:
+        ch = content[i]
+        if quote:
+            if triple:
+                if content[i : i + 3] == quote * 3:
+                    out.append(quote * 3)
+                    quote = None
+                    triple = False
+                    i += 3
+                    continue
+                out.append(ch)
+                if ch == "\\" and i + 1 < n:
+                    out.append(content[i + 1])
+                    i += 2
+                    continue
+                i += 1
+            else:
+                out.append(ch)
+                if ch == "\\" and i + 1 < n:
+                    out.append(content[i + 1])
+                    i += 2
+                    continue
+                if ch == quote or ch == "\n":
+                    quote = None
+                i += 1
+        else:
+            if ch in ('"', "'"):
+                if content[i : i + 3] == ch * 3:
+                    quote = ch
+                    triple = True
+                    out.append(ch * 3)
+                    i += 3
+                else:
+                    quote = ch
+                    triple = False
+                    out.append(ch)
+                    i += 1
+            elif ch == "#":
+                while i < n and content[i] != "\n":
+                    i += 1
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out)
+
+
+def _parse_jsonc(text: str):
+    cleaned = strip_comments(text, ".js")
+    cleaned = re.sub(r",\s*([}\]])", r"\1", cleaned)
+    return json.loads(cleaned)
+
+
+def load_js_project_config(repo_root: Path):
+    """Load `(base_dir, paths_map, declared_pkgs, has_pkg_json)` from tsconfig/jsconfig + package.json."""
+    root_res = repo_root.resolve()
+    base_dir = None
+    paths_map = {}
+    for cfg_name in ("tsconfig.json", "jsconfig.json"):
+        cfg_path = root_res / cfg_name
+        if not cfg_path.is_file():
+            continue
+        try:
+            cfg = _parse_jsonc(cfg_path.read_text(encoding="utf-8", errors="ignore"))
+        except Exception:
+            continue
+        comp = cfg.get("compilerOptions") if isinstance(cfg, dict) else None
+        if isinstance(comp, dict):
+            bu = comp.get("baseUrl")
+            if isinstance(bu, str) and bu.strip():
+                base_dir = (root_res / bu.strip()).resolve()
+            pm = comp.get("paths")
+            if isinstance(pm, dict):
+                for pat, targets in pm.items():
+                    if isinstance(pat, str) and isinstance(targets, list):
+                        clean_targets = [t for t in targets if isinstance(t, str) and t.strip()]
+                        if clean_targets:
+                            paths_map[pat] = clean_targets
+        break
+
+    if paths_map and base_dir is None:
+        base_dir = root_res
+
+    declared_pkgs = set()
+    has_pkg_json = False
+    pkg_path = root_res / "package.json"
+    if pkg_path.is_file():
+        try:
+            pkg = json.loads(pkg_path.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(pkg, dict):
+                has_pkg_json = True
+                for section in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+                    deps = pkg.get(section)
+                    if isinstance(deps, dict):
+                        declared_pkgs.update(deps.keys())
+        except Exception:
+            pass
+
+    return base_dir, paths_map, declared_pkgs, has_pkg_json
+
+
+def _resolve_tsconfig_candidates(spec: str, base_dir: Path, paths_map: dict):
+    cands = []
+    matched_pattern = False
+    for pat, targets in paths_map.items():
+        if "*" in pat:
+            prefix, suffix = pat.split("*", 1)
+            if spec.startswith(prefix) and spec.endswith(suffix) and len(spec) >= len(prefix) + len(suffix):
+                matched_pattern = True
+                wild = spec[len(prefix) : len(spec) - len(suffix) if suffix else len(spec)]
+                for t in targets:
+                    cands.append(base_dir / t.replace("*", wild, 1))
+        elif spec == pat:
+            matched_pattern = True
+            for t in targets:
+                cands.append(base_dir / t)
+    return cands, matched_pattern
+
+
+def _js_pkg_name(spec: str) -> str:
+    if spec.startswith("@"):
+        parts = spec.split("/")
+        return "/".join(parts[:2]) if len(parts) >= 2 else spec
+    return spec.split("/", 1)[0]
+
+
+def inspect_imported_card_targets(
+    target_abs: Path,
+    target_rel: str,
+    repo_root: Path,
+    known_targets: set,
+    js_config=None,
+):
     """Return `(sorted_imported_targets, checked_bool, unverified_reasons)` for static imports."""
     if not target_abs.is_file():
         return [], False, []
@@ -479,35 +675,83 @@ def inspect_imported_card_targets(target_abs: Path, target_rel: str, repo_root: 
 
     elif ext in JS_EXTS:
         # Strip block and line comments before scanning imports
-        cleaned = re.sub(r"/\*.*?\*/", " ", source, flags=re.S)
-        cleaned = re.sub(r"//[^\n]*", "", cleaned)
-        alias_specs = []
+        cleaned = strip_comments(source, ext)
+        base_dir, paths_map, declared_pkgs, has_pkg_json = (
+            js_config if js_config is not None else load_js_project_config(repo_root)
+        )
+
+        def expand_js_specs(sp: str):
+            out = [sp]
+            for j_ext in (".js", ".jsx", ".mjs", ".cjs"):
+                if sp.endswith(j_ext):
+                    stem = sp[: -len(j_ext)]
+                    out.extend([stem + ".ts", stem + ".tsx"])
+            return out
+
+        def try_js_candidate(p: Path) -> bool:
+            resolved_any = False
+            variants = [p]
+            for e in JS_EXTS:
+                variants.append(Path(str(p) + e))
+                variants.append(p / f"index{e}")
+            for cand in variants:
+                try:
+                    res = cand.resolve()
+                    res.relative_to(root_res)
+                except (OSError, ValueError):
+                    continue
+                if res.is_file():
+                    resolved_any = True
+                    try_file(res)
+            return resolved_any
+
+        unresolved_nonrel = []
         for m in JS_IMPORT_RE.finditer(cleaned):
             spec = m.group(1) or m.group(2) or ""
             if not spec:
                 continue
-            if spec.startswith(("@/", "~/")):
-                if spec not in alias_specs:
-                    alias_specs.append(spec)
+            if spec.startswith("."):
+                for sp in expand_js_specs(spec):
+                    try_js_candidate(target_abs.parent / sp)
                 continue
-            cand_bases = [target_abs.parent] if spec.startswith(".") else [root_res, root_res / "src"]
-            specs = [spec]
-            # Handle TS ESM `.js` import pointing to `.ts`/`.tsx`
-            for j_ext in (".js", ".jsx", ".mjs", ".cjs"):
-                if spec.endswith(j_ext):
-                    stem = spec[: -len(j_ext)]
-                    specs.extend([stem + ".ts", stem + ".tsx"])
-            for b in cand_bases:
-                for sp in specs:
-                    p = b / sp
-                    try_file(p)
-                    for e in JS_EXTS:
-                        try_file(Path(str(p) + e))
-                        try_file(p / f"index{e}")
-        if alias_specs:
-            sample = ", ".join(alias_specs[:2])
-            suffix = ", ..." if len(alias_specs) > 2 else ""
-            note_unverified(f"JS/TS path-alias import ({sample}{suffix})")
+
+            # Non-relative import: try tsconfig/jsconfig paths, baseUrl, repo root, and src/
+            resolved_local = False
+            matched_alias = False
+            if paths_map and base_dir is not None:
+                ts_cands, matched_alias = _resolve_tsconfig_candidates(spec, base_dir, paths_map)
+                for cand in ts_cands:
+                    for sp in expand_js_specs(str(cand)):
+                        if try_js_candidate(Path(sp)):
+                            resolved_local = True
+
+            if not resolved_local:
+                search_bases = []
+                if base_dir is not None:
+                    search_bases.append(base_dir)
+                search_bases.extend([root_res, root_res / "src"])
+                for b in list(dict.fromkeys(search_bases)):
+                    for sp in expand_js_specs(spec):
+                        if try_js_candidate(b / sp):
+                            resolved_local = True
+
+            if resolved_local:
+                continue
+
+            if spec.startswith("node:") or _js_pkg_name(spec) in NODE_BUILTINS:
+                continue
+
+            pkg_name = _js_pkg_name(spec)
+            if has_pkg_json:
+                if pkg_name not in declared_pkgs and spec not in unresolved_nonrel:
+                    unresolved_nonrel.append(spec)
+            elif (matched_alias or spec.startswith(("@/", "~/"))) and spec not in unresolved_nonrel:
+                unresolved_nonrel.append(spec)
+
+        if unresolved_nonrel:
+            sample = ", ".join(unresolved_nonrel[:2])
+            suffix = ", ..." if len(unresolved_nonrel) > 2 else ""
+            note_unverified(f"unresolved non-relative JS/TS import ({sample}{suffix})")
         if JS_DYNAMIC_IMPORT_RE.search(cleaned):
             note_unverified("dynamic import()/require()")
 
@@ -545,30 +789,17 @@ def find_imported_card_targets(target_abs: Path, target_rel: str, repo_root: Pat
 def anchor_matches_in_file(anchor: str, target_file: Path) -> bool:
     if not anchor:
         return False
-    if shutil.which("rg"):
-        res = subprocess.run(
-            ["rg", "-q", "-F", "--", anchor, str(target_file)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        if res.returncode == 0:
-            return True
-        res_re = subprocess.run(
-            ["rg", "-q", "--", anchor, str(target_file)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        return res_re.returncode == 0
     if target_file.name in EXCLUDE_FILES or any(p in EXCLUDE_DIRS for p in target_file.parts):
         return False
     try:
         content = target_file.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return False
-    if anchor in content:
+    stripped = strip_comments(content, target_file.suffix.lower())
+    if anchor in stripped:
         return True
     try:
-        return re.search(anchor, content, re.M) is not None
+        return re.search(anchor, stripped, re.M) is not None
     except re.error:
         return False
 
@@ -716,12 +947,14 @@ def check_map(
                 warnings.append(msg)
 
         cards_by_target.setdefault(target_rel, []).append(rel_card)
-        parsed.append((rel_card, target_rel, target_abs, depends))
+        status_val = str(fm.get("status", "")).strip().lower()
+        parsed.append((rel_card, target_rel, target_abs, depends, status_val))
 
     # Resolve every `depends_on:` link and compare real imports against `depends_on:`
     known_targets = set(cards_by_target.keys())
+    js_config = load_js_project_config(repo_root)
     unverified_cards = []
-    for rel_card, target_rel, target_abs, depends in parsed:
+    for rel_card, target_rel, target_abs, depends, status_val in parsed:
         for dep in depends:
             dep_abs = repo_root / dep
             if not is_within_root(dep_abs, repo_root) or not dep_abs.is_file():
@@ -733,12 +966,20 @@ def check_map(
 
         if target_abs.is_file():
             imported_targets, _, unverified = inspect_imported_card_targets(
-                target_abs, target_rel, repo_root, known_targets
+                target_abs, target_rel, repo_root, known_targets, js_config=js_config
             )
             if unverified:
                 reason_str = "; ".join(unverified)
-                warnings.append(f"{rel_card}: could not fully verify imports ({reason_str})")
                 unverified_cards.append((rel_card, unverified))
+                if strict:
+                    if status_val == "verified":
+                        errors.append(
+                            f"{rel_card}: status: verified blocked under --strict — could not fully verify imports ({reason_str})"
+                        )
+                    else:
+                        errors.append(f"{rel_card}: could not fully verify imports ({reason_str}) [--strict]")
+                else:
+                    warnings.append(f"{rel_card}: could not fully verify imports ({reason_str})")
             declared_norm = {d.replace("\\", "/") for d in depends}
             for imp in imported_targets:
                 if imp.replace("\\", "/") not in declared_norm:
@@ -923,14 +1164,56 @@ def run_selftest() -> int:
             encoding="utf-8",
         )
         errs_unv, warns_unv = check_map(root / "map", root, write_check=True)
-        assert not errs_unv, f"Expected unverifiable imports to warn only, got: {errs_unv}"
+        assert not errs_unv, f"Expected unverifiable imports to warn only by default, got: {errs_unv}"
         assert any("unsupported extension '.go'" in w for w in warns_unv), warns_unv
-        assert any("path-alias import (@/lib/x)" in w and "dynamic import()/require()" in w for w in warns_unv), warns_unv
+        assert any("unresolved non-relative JS/TS import (@/lib/x)" in w and "dynamic import()/require()" in w for w in warns_unv), warns_unv
         assert any("dynamic import (importlib/__import__)" in w for w in warns_unv), warns_unv
         check_md_text = (root / "map" / "check.md").read_text(encoding="utf-8")
         assert "unverified: 3 card(s) had unchecked imports" in check_md_text, check_md_text
 
-    print("selftest: PASS (empty=fail, multi-card+comments=pass, map/_tools=pass, legacy=fail/allow, dto-warn=pass, undeclared-import=fail, broken=fail, qualified-prose=kept, unverified-imports=warn)")
+        # --strict fails on unverified cards (and calls out status: verified)
+        (root / "map" / "objects" / "worker.md").write_text(
+            '---\ntype: object\nstatus: verified\npath: src/worker.go\nanchor: "func Run()"\n'
+            'public: true\ndepends_on: []\nlast_verified: 2026-12-31\n---\n\n# Worker\n',
+            encoding="utf-8",
+        )
+        errs_strict, _ = check_map(root / "map", root, strict=True, write_check=True)
+        assert any("status: verified blocked under --strict" in e for e in errs_strict), errs_strict
+
+        # 9. tsconfig.json paths resolve aliases to real carded files; undeclared non-relative imports warn when package.json exists
+        (root / "tsconfig.json").write_text(
+            '{\n  // JSONC comment\n  "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["src/*"] } }\n}\n',
+            encoding="utf-8",
+        )
+        (root / "package.json").write_text('{"dependencies": {"zod": "^3.0.0"}}\n', encoding="utf-8")
+        (root / "src" / "lib").mkdir()
+        (root / "src" / "lib" / "x.ts").write_text("export const x = 1;\n", encoding="utf-8")
+        (root / "map" / "objects" / "x.md").write_text(
+            '---\ntype: object\npath: src/lib/x.ts\nanchor: "export const x"\n'
+            'public: true\ndepends_on: []\nlast_verified: 2026-12-31\n---\n\n# X\n',
+            encoding="utf-8",
+        )
+        (root / "src" / "app.ts").write_text(
+            'import { x } from "@/lib/x";\nimport { z } from "zod";\nimport { ghost } from "undeclared-pkg";\n'
+            'export function boot() { return [x, z, ghost]; }\n',
+            encoding="utf-8",
+        )
+        errs_ts, warns_ts = check_map(root / "map", root, write_check=True)
+        assert any("imports carded file 'src/lib/x.ts'" in e for e in errs_ts), errs_ts
+        assert any("unresolved non-relative JS/TS import (undeclared-pkg)" in w for w in warns_ts), warns_ts
+        assert not any("zod" in w for w in warns_ts), warns_ts
+
+        # 10. Anchor matching ignores comments (commented-out symbol must FAIL)
+        (root / "src" / "commented.py").write_text("# def ghost_fn():\npass\n", encoding="utf-8")
+        (root / "map" / "objects" / "commented.md").write_text(
+            '---\ntype: object\npath: src/commented.py\nanchor: "def ghost_fn("\n'
+            'public: false\ndepends_on: []\nlast_verified: 2026-12-31\n---\n\n# Commented\n',
+            encoding="utf-8",
+        )
+        errs_cmt, _ = check_map(root / "map", root, write_check=True)
+        assert any("anchor unresolved in src/commented.py" in e for e in errs_cmt), errs_cmt
+
+    print("selftest: PASS (empty=fail, multi-card+comments=pass, map/_tools=pass, legacy=fail/allow, dto-warn=pass, undeclared-import=fail, broken=fail, qualified-prose=kept, unverified=warn/strict, tsconfig+pkg=pass, comment-anchor=ignored)")
     return 0
 
 
@@ -947,7 +1230,7 @@ def main():
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="Deprecated no-op alias (failing on legacy cards is now the default)",
+        help="Fail (exit 1) when any card has unverifiable imports (blocks status: verified)",
     )
     parser.add_argument("--stale-days", type=int, default=90, help="Warn if last_verified is older than N days")
     parser.add_argument("--selftest", action="store_true", help="Run built-in smoke test and exit")
@@ -971,9 +1254,9 @@ def main():
     )
     for w in warnings:
         print(f"WARN: {w}")
-    unv_warns = [w for w in warnings if ": could not fully verify imports (" in w]
-    if unv_warns:
-        print(f"unverified: {len(unv_warns)} card(s) had unchecked imports (see WARN lines above)")
+    unv_lines = [m for m in warnings + errors if "could not fully verify imports (" in m]
+    if unv_lines:
+        print(f"unverified: {len(unv_lines)} card(s) had unchecked imports (see lines above)")
     for e in errors:
         print(f"ERROR: {e}")
     if errors:
