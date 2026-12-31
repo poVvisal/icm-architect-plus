@@ -18,6 +18,53 @@ It follows the open [Agent Skills](https://agentskills.io) format, so it works i
 
 ## Install
 
+### One-line install (recommended)
+
+**Standard Agent Skills CLI** (Claude Code, Codex, Cursor, Gemini CLI, Copilot, etc.):
+```bash
+# Global (all projects)
+npx skills add poVvisal/icm-architect-plus -g -y
+
+# Project-local (.agents/skills/)
+npx skills add poVvisal/icm-architect-plus -y
+```
+
+**Standalone zero-dependency `npx` installer** (copies only the clean skill payload; defaults to `~/.agents/skills/icm-architect-plus`):
+```bash
+# Global default (~/.agents/skills/icm-architect-plus)
+npx github:poVvisal/icm-architect-plus
+
+# Update/overwrite, project-local, or specific agents
+npx github:poVvisal/icm-architect-plus --force
+npx github:poVvisal/icm-architect-plus --local
+npx github:poVvisal/icm-architect-plus --claude --gemini --all
+npx github:poVvisal/icm-architect-plus --target /custom/skills/dir
+```
+
+**No Node.js required** (uses `git` if present, otherwise downloads the GitHub archive directly):
+```bash
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/poVvisal/icm-architect-plus/main/install.sh | sh
+# With flags (e.g. project-local or overwrite):
+curl -fsSL https://raw.githubusercontent.com/poVvisal/icm-architect-plus/main/install.sh | sh -s -- --local --force
+```
+
+```powershell
+# Windows PowerShell (default: ~/.agents/skills/icm-architect-plus)
+irm https://raw.githubusercontent.com/poVvisal/icm-architect-plus/main/install.ps1 | iex
+# With flags (e.g. project-local or overwrite):
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/poVvisal/icm-architect-plus/main/install.ps1))) -Local -Force
+```
+
+**Gemini CLI native / manual `git clone`:**
+```bash
+gemini skills install https://github.com/poVvisal/icm-architect-plus.git
+# or plain git clone:
+git clone --depth 1 https://github.com/poVvisal/icm-architect-plus.git ~/.agents/skills/icm-architect-plus
+```
+
+### Manual folder locations
+
 Keep the folder named `icm-architect-plus` (a skill's `name` must match its folder).
 
 | Agent | Put the `icm-architect-plus/` folder in |
@@ -41,6 +88,7 @@ To enable issue creation after pushing to GitHub: **Settings → Actions → Gen
 - `references/`: `core.md`, `forms.md`, `system-map.md`, `migrate-legacy-map.md`, `bundle-from-sources.md`.
 - `assets/templates/`: starter templates copied into workspaces.
 - `scripts/`: standard-library Python 3 (`index.py`, `links.py`, `quotes.py`, `viz.py`, `map_check.py`, `impact.py`, `budget.py`).
+- `package.json`, `bin/install.mjs`, `install.sh`, `install.ps1`: zero-dependency one-line installers (`npx`, `curl | sh`, `irm | iex`).
 - `FORK.md`: delta manifest with last synced upstream SHA.
 - `.github/workflows/upstream-watch.yml` & `.upstream-sha`: weekly upstream commit watcher.
 

@@ -1,0 +1,36 @@
+{
+  "name": "icm-architect-plus",
+  "version": "1.0.0",
+  "description": "One-line installer for the icm-architect-plus Agent Skill (fork of RinDig/icm-architect).",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "icm-architect-plus": "./bin/install.mjs"
+  },
+  "files": [
+    "bin/",
+    "SKILL.md",
+    "references/",
+    "assets/",
+    "scripts/",
+    "README.md",
+    "FORK.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/poVvisal/icm-architect-plus.git"
+  },
+  "keywords": [
+    "agent-skills",
+    "icm",
+    "icm-architect",
+    "claude-code",
+    "codex",
+    "gemini-cli",
+    "cursor"
+  ]
+}
