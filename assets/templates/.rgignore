@@ -1,0 +1,19 @@
+# Starter .rgignore — copy to the repo root so default rg skips noise (rg respects .gitignore too).
+# Explicit archive/generated lookups: rg --no-ignore <pattern> _archive/
+_archive/
+scratch/
+node_modules/
+vendor/
+dist/
+build/
+coverage/
+__pycache__/
+.venv/
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+Cargo.lock
+poetry.lock
+map/**/_index.md
+map/graph.jsonl
+map/viz.html

@@ -35,8 +35,9 @@ map/
 ├─ AGENTS.md              L0 catalog
 ├─ CONTEXT.md             how to walk; the universes; name collisions
 ├─ _meta/schema.md        closed node types
-├─ _templates/            object.md, process.md
+├─ _templates/            object.md, process.md, test-map.md
 ├─ _tools/                index.py, links.py, map_check.py, impact.py, budget.py
+├─ test-map.md            domain → smallest check + known baselines (from _templates/test-map.md)
 ├─ objects/
 │  ├─ CONTEXT.md
 │  └─ <cluster>/          cards, plus a generated _index.md (one line per card, with its status)
@@ -78,7 +79,7 @@ All card paths are **repo-root relative**. Frontmatter `path:` is the single sou
 - `public: true` means: **exported symbol, API route, shared type, or anything used outside the module's own tests.**
 - **One home per fact:** store ONLY `depends_on:` in frontmatter; reverse `hits` are computed live by `impact.py`. Depending on an existing uncarded file (such as a DTO or helper) emits a warning, not a failure; omitting a static import of another carded file fails `map_check.py`. `indirect_hits` and `does_not_hit` capture runtime links and obvious-but-wrong neighbors.
 - Markdown / mixed: the file that owns the fact. Cite path. If two notes disagree, pick one home and link.
-- If a comment and the code disagree, the code wins and the card says so.
+- **Conflict priority:** live code > verified object card > prose docs > archived notes. When sources disagree (comments included), the higher one wins and the card says so.
 
 `status: verified` only with `last_verified` (updated after editing the mapped unit), a branch or commit, and a resolving `anchor`. `stale` is allowed. A confident wrong date is not. After regenerating `_index.md`, run `python -I map/_tools/map_check.py` and `python -I map/_tools/links.py` from the repo root (writes `map/check.md`). Migrating an original-format map (`entity:` / prose `Hits:`)? See [references/migrate-legacy-map.md](migrate-legacy-map.md).
 
@@ -94,6 +95,8 @@ Cards store only `test_path:` in frontmatter. Pair it with the stack's fastest t
 | go | `go test ./pkg/... -run <TestName>` |
 | cargo | `cargo test <module>::<test_name>` |
 | ruff / eslint | `ruff check <path>` / `npx eslint <path>` |
+
+Record the repo's real commands and known skipped/flaky baselines in `map/test-map.md` (starter: `assets/templates/test-map.md`, **Known Baselines & Gotchas**) so later agents don't chase pre-existing failures.
 
 ## Bootstrap mode (large repos)
 
@@ -120,6 +123,8 @@ rg --files-without-match '^last_verified:' map/objects/ --glob '*.md' --glob '!_
 rg -l '^test_path: \x22?[^\x22 #]' map/objects/ --glob '*.md'
 ```
 
+No Python? Reverse hits: `rg -n '<path>' map/objects/` (or `grep -rn`), then read the matching cards; verify an anchor by opening its `path:` and searching the quoted symbol.
+
 Re-verify load-bearing claims against source before calling the slice done. Do not paste an audit report into a card.
 
 ### 3 — Verbs (processes)
@@ -142,9 +147,13 @@ After the first fill, check the load-bearing claims again (especially Hits / Doe
 
 Given a PR or `git diff --name-only`, run from the repository root:
 1. Run `python -I map/_tools/impact.py <path> --diff -` (piping `git diff` via stdin, or pass `--diff <unified-diff-file>`) for each changed path.
-2. Read only the returned cards, changed slices, and imports (see `references/core.md`).
+2. Read only the returned cards, changed slices, and imports (see `references/core.md`). Reverse hits cover carded files only — for a public change, also `rg` the path/symbol repo-wide to catch uncarded importers.
 3. On rename, update `anchor`, `last_verified`, and every affected `depends_on` entry in the same change.
 4. Run `python -I map/_tools/map_check.py` after updating cards and record `pass` or `fail: <reason>` in `map/check.md`.
+
+## Reconcile top-to-bottom
+
+After a change, rewrite every card statement the code now contradicts, or mark it `[RETIRED]` in place — never append footnotes under stale prose; the next reader must not have to reconcile two versions. When an update touches more than 4 cards, batch it into one pass and run `map_check.py` once for the batch.
 
 ## Object card (required sections)
 

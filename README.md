@@ -13,8 +13,9 @@ It follows the open [Agent Skills](https://agentskills.io) format, so it works i
 - **Automated validation (`scripts/map_check.py`)**: runs from the repo root as `python -I map/_tools/map_check.py` (auto-detecting `map/` and repo root). Checks card `path:` existence, `anchor:` resolution, static imports vs `depends_on:` (failing on undeclared imports of carded files, warning on uncarded DTOs/helpers), multi-card-per-file support, empty-map failure, default fail on unmigrated legacy `entity:` / prose `Hits:` cards (with `--allow-legacy` opt-in), `--stale-days 90`, `test_path` warnings, and `--selftest`. Writes `map/check.md` on disk.
 - **Impact query (`scripts/impact.py`)**: runs from the repo root as `python -I map/_tools/impact.py <path>`. Computes direct reverse hits from `depends_on:`, flags undeclared card imports as `unverified` instead of a bare false `direct: 0`, parses legacy `**Hits:**` / `**Does not hit:**` with warnings (and `gate: unknown` when `public:` is omitted), escalates `--diff <unified-diff-file|->` on multi-line signature edits AND removed/renamed anchors or deleted files, and includes `--selftest`.
 - **Graph parity (`scripts/links.py`)**: reads inline and multi-line `depends_on:` frontmatter edges and emits card-to-card edges in `--graph` so `viz.py` renders dependency graphs automatically.
-- **Token budget estimator (`scripts/budget.py`)**: runs as `python -I map/_tools/budget.py <CONTEXT.md>` to estimate `CONTEXT.md` + `## Inputs` + `## References` with ROOT safety (`~N tokens (heuristic — code may run higher)`).
+- **Token budget estimator (`scripts/budget.py`)**: runs as `python -I map/_tools/budget.py <CONTEXT.md>` to estimate `CONTEXT.md` + `## Inputs` + `## References` with ROOT safety (`~N tokens (heuristic — code may run higher)`). Adds a real byte cap (`--max-bytes`, default 18432 / 18 KB; `--strict` exits 1) so packed single lines cannot game the heuristic, plus `--selftest`.
 - **Workflow & rebase clarity** (`references/system-map.md`, `references/migrate-legacy-map.md`, `assets/templates/stage-CONTEXT.md`, `FORK.md`): per-stack smallest-check table, Bootstrap mode, `## Audit a change` recipe, standalone legacy migration guide, PowerShell/Linux-safe query cheat-sheet, handoff stop gate, and upstream delta manifest.
+- **Repo hygiene & test baselines** (`assets/templates/.rgignore`, `assets/templates/test-map.md`, `references/system-map.md`): starter `.rgignore` so default `rg` skips `_archive/`, `scratch/`, and generated/vendor noise; a `test-map.md` starter with **Known Baselines & Gotchas** (skipped/flaky tests, env flags); conflict-priority (live code > verified card > prose docs > archived notes) and top-to-bottom reconciliation rules.
 
 ## Install
 
@@ -87,7 +88,7 @@ To enable issue creation after pushing to GitHub: **Settings → Actions → Gen
 - `SKILL.md`: core method, invariants, modes, and references.
 - `references/`: `core.md`, `forms.md`, `system-map.md`, `migrate-legacy-map.md`, `bundle-from-sources.md`.
 - `assets/templates/`: starter templates copied into workspaces.
-- `scripts/`: standard-library Python 3 (`index.py`, `links.py`, `quotes.py`, `viz.py`, `map_check.py`, `impact.py`, `budget.py`).
+- `scripts/`: standard-library Python 3 (`index.py`, `links.py`, `quotes.py`, `viz.py`, `map_check.py`, `impact.py`, `budget.py`). An agent without a shell can skip them.
 - `package.json`, `bin/install.mjs`, `install.sh`, `install.ps1`: zero-dependency one-line installers (`npx`, `curl | sh`, `irm | iex`).
 - `FORK.md`: delta manifest with last synced upstream SHA.
 - `.github/workflows/upstream-watch.yml` & `.upstream-sha`: weekly upstream commit watcher.

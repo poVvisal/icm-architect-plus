@@ -73,7 +73,7 @@ A step's full context (entry file, contract, references, inputs) should stay und
 
 ## Reading code files (3-tier rule)
 
-Never dump large files into context to find one function. Prefer `rg` (ripgrep) over plain `grep`—it skips hidden directories (like `.git/`) and respects `.gitignore` automatically (so gitignored `node_modules/`, `dist/`, and `build/` are skipped). Tracked lockfiles (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `Cargo.lock`, `poetry.lock`) are usually not gitignored, so exclude them explicitly with `-g '!*lock*'` (or add a `.rgignore`). When falling back to `grep`, pass equivalent `--exclude-dir` / `--exclude` flags.
+Never dump large files into context to find one function. Prefer `rg` (ripgrep) over plain `grep`—it skips hidden directories (like `.git/`) and respects `.gitignore` automatically (so gitignored `node_modules/`, `dist/`, and `build/` are skipped). Tracked lockfiles (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `Cargo.lock`, `poetry.lock`) are usually not gitignored, so exclude them explicitly with `-g '!*lock*'` (or add a `.rgignore`). When falling back to `grep`, pass equivalent `--exclude-dir` / `--exclude` flags. Copy `assets/templates/.rgignore` to the repo root so default `rg` also skips `_archive/`, `scratch/`, and generated/vendor noise (`rg --no-ignore` for explicit archive lookups).
 
 | File size | Rule |
 |---|---|

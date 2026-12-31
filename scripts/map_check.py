@@ -26,6 +26,9 @@ assets/templates/ and generated _index.md / check.md):
   8. Legacy cards (`entity:`, prose `## Depends on`, or prose `**Hits:**` / `**Does not hit:**`)
      FAIL by default until migrated to frontmatter. Pass `--allow-legacy` to downgrade legacy
      findings to warnings (`--strict` is retained as a backwards-compatible no-op alias).
+     Qualified prose lines (e.g. `` `refund.py` unless the currency changes ``) never lose their
+     caveat: file targets stay direct hits and the raw line is preserved in `indirect_hits` /
+     `does_not_hit`.
 
 Writes `check.md` beside the map directory (`pass` or `fail: <reason>`).
 Exit codes: 0 pass (including warnings), 1 fail, 2 usage/config error.
@@ -810,7 +813,21 @@ def run_selftest() -> int:
         errs2, _ = check_map(root / "map", root, write_check=True)
         assert len(errs2) >= 2, f"Expected anchor + missing depends_on errors, got: {errs2}"
 
-    print("selftest: PASS (empty=fail, multi-card+comments=pass, map/_tools=pass, legacy=fail/allow, dto-warn=pass, undeclared-import=fail, broken=fail)")
+        # 7. Qualified legacy prose keeps caveats; clean lists stay clean
+        mixed = parse_legacy_impact(
+            "## If you change this\n\n"
+            "- **Hits:** `src/order.py`, the nightly ledger export\n"
+            "  - `src/receipt.py` unless the currency changes\n"
+            "- **Does not hit:** `src/multi.py` unless totals change\n"
+        )
+        assert mixed["hits"] == ["src/order.py", "src/receipt.py"], mixed
+        assert "`src/order.py`, the nightly ledger export" in mixed["indirect_hits"], mixed
+        assert "`src/receipt.py` unless the currency changes" in mixed["indirect_hits"], mixed
+        assert mixed["does_not_hit"] == ["`src/multi.py` unless totals change"], mixed
+        clean = parse_legacy_impact("## If you change this\n\n- **Hits:** `a.py`, `b.py:12` and c.py\n")
+        assert clean["hits"] == ["a.py", "b.py", "c.py"] and not clean["indirect_hits"], clean
+
+    print("selftest: PASS (empty=fail, multi-card+comments=pass, map/_tools=pass, legacy=fail/allow, dto-warn=pass, undeclared-import=fail, broken=fail, qualified-prose=kept)")
     return 0
 
 

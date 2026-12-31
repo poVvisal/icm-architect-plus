@@ -14,7 +14,11 @@ Single source of truth:
     references the target path.
   - Legacy original-format cards (`entity:`, prose `**Hits:**` / `**Does not hit:**`) are also
     parsed and merged with a `WARN:` so `impact.py` never falsely reports `direct: 0` or
-    `gate: internal` on unmigrated maps.
+    `gate: internal` on unmigrated maps. Qualified prose lines keep their caveats: file targets
+    stay direct hits and the raw line is preserved in `indirect_hits` / `does_not_hit`.
+  - Reverse hits cover CARDED files only; an uncarded importer is invisible to `direct:`.
+    For public changes, also rg the path/symbol repo-wide (3-tier rule, references/core.md)
+    before trusting the count.
 
 Signature gate with `--diff <unified-diff-file | ->`:
   - Checks both the full signature window in the current file (from `anchor:` through closing
