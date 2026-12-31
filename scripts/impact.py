@@ -1,24 +1,35 @@
 #!/usr/bin/env python3
 """Compute what a change to a file path or symbol hits by scanning `depends_on:` across all cards.
 
-Usage:
-    python -I _tools/impact.py <repo-relative-path | symbol> [--map MAP_DIR] [--root REPO_ROOT] [--diff FILE|-]
+Usage (from the repository root):
+    python -I map/_tools/impact.py <repo-relative-path | symbol> [--map MAP_DIR] [--root REPO_ROOT] [--diff FILE|-]
+    python -I map/_tools/impact.py --selftest
+
+When installed under `map/_tools/`, `--map` and `--root` default to the enclosing `map/` and
+repository root automatically, so running from inside `map/` also works.
 
 Single source of truth:
-  - Cards store ONLY `depends_on:` (never a duplicate `hits:` list).
+  - New cards store ONLY `depends_on:` (never a duplicate `hits:` list).
   - Reverse `direct` hits are computed live by finding every other card whose `depends_on:`
     references the target path.
+  - Legacy original-format cards (`entity:`, prose `**Hits:**` / `**Does not hit:**`) are also
+    parsed and merged with a `WARN:` so `impact.py` never falsely reports `direct: 0` or
+    `gate: internal` on unmigrated maps.
 
 Signature gate with `--diff <unified-diff-file | ->`:
   - Checks the full signature window (from the `anchor:` line through its closing `):` / `{` / `;`,
     up to 12 lines), so multi-line parameter changes trigger escalation.
+  - If frontmatter omits `public:`, reports `gate: unknown (missing public: — check callers manually)`.
 
 Exit codes: 0 success (even with warnings), 2 usage/config error.
 Standard library only.
 """
 import argparse
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 try:
@@ -102,13 +113,169 @@ def format_list(items):
     return "[" + ", ".join(items) + "]" if items else "[]"
 
 
+def merge_unique(primary, extra):
+    merged = []
+    seen = set()
+    for item in list(primary) + list(extra):
+        s = str(item).strip()
+        if s and s not in seen:
+            seen.add(s)
+            merged.append(s)
+    return merged
+
+
+def run_selftest() -> int:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "src").mkdir()
+        (root / "map" / "objects").mkdir(parents=True)
+        (root / "map" / "_tools").mkdir(parents=True)
+        shutil.copy2(Path(__file__).resolve(), root / "map" / "_tools" / "impact.py")
+        shutil.copy2(Path(map_check.__file__).resolve(), root / "map" / "_tools" / "map_check.py")
+        budget_src = SCRIPT_DIR / "budget.py"
+        if budget_src.is_file():
+            shutil.copy2(budget_src, root / "map" / "_tools" / "budget.py")
+
+        # 1. Modern map: multi-line signature, inline & multi-line depends_on with comments
+        (root / "src" / "pay.py").write_text(
+            "def charge(\n    amount: int,\n    currency: str,\n):\n    total = amount * 100\n    return total\n",
+            encoding="utf-8",
+        )
+        (root / "src" / "order.py").write_text("def checkout():\n    pass\n", encoding="utf-8")
+        (root / "src" / "receipt.py").write_text("def render():\n    pass\n", encoding="utf-8")
+
+        (root / "map" / "objects" / "pay.md").write_text(
+            '---\ntype: object\npath: src/pay.py\nanchor: "def charge("\npublic: true\n'
+            'depends_on: [] # root\nindirect_hits: []\ndoes_not_hit: [src/logger.py]\n'
+            'test_path: "tests/test_pay.py"\nlast_verified: 2026-12-31\n---\n\n# Pay\n',
+            encoding="utf-8",
+        )
+        (root / "map" / "objects" / "order.md").write_text(
+            '---\ntype: object\npath: src/order.py\nanchor: "def checkout("\npublic: true\n'
+            'depends_on: [src/pay.py] # inline comment\ndoes_not_hit: []\nlast_verified: 2026-12-31\n---\n\n# Order\n',
+            encoding="utf-8",
+        )
+        (root / "map" / "objects" / "receipt.md").write_text(
+            '---\r\ntype: object\r\npath: src/receipt.py\r\nanchor: "def render("\r\npublic: false\r\n'
+            'depends_on: # multiline with comment\r\n  - src/pay.py\r\nlast_verified: 2026-12-31\r\n---\r\n\r\n# Receipt\r\n',
+            encoding="utf-8",
+        )
+        (root / "map" / "CONTEXT.md").write_text(
+            "# Map\n\n## Inputs\n- Working: `src/pay.py`\n",
+            encoding="utf-8",
+        )
+
+        # Run from repo root using documented `python -I map/_tools/impact.py`
+        r_root = subprocess.run(
+            [sys.executable, "-I", "map/_tools/impact.py", "src/pay.py"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert r_root.returncode == 0, f"impact from repo root failed: {r_root.stderr}"
+        assert "direct: 2 [src/order.py, src/receipt.py]" in r_root.stdout, r_root.stdout
+        assert "does_not_hit: [src/logger.py]" in r_root.stdout, r_root.stdout
+
+        # Run from inside map/ using `python -I _tools/impact.py`
+        r_map = subprocess.run(
+            [sys.executable, "-I", "_tools/impact.py", "src/pay.py"],
+            cwd=root / "map",
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert r_map.returncode == 0 and "direct: 2 [src/order.py, src/receipt.py]" in r_map.stdout, r_map.stdout
+
+        # Multi-line signature diff must escalate; body-only diff must NOT escalate
+        sig_diff = (
+            "--- a/src/pay.py\n+++ b/src/pay.py\n@@ -1,4 +1,4 @@\n def charge(\n     amount: int,\n"
+            "-    currency: str,\n+    currency: str = 'USD',\n ):\n"
+        )
+        r_sig = subprocess.run(
+            [sys.executable, "-I", "map/_tools/impact.py", "src/pay.py", "--diff", "-"],
+            cwd=root,
+            input=sig_diff,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert "gate: public signature changed -> full blast radius" in r_sig.stdout, r_sig.stdout
+
+        body_diff = (
+            "--- a/src/pay.py\n+++ b/src/pay.py\n@@ -4,3 +4,3 @@\n ):\n"
+            "-    total = amount * 100\n+    total = amount * 1000\n     return total\n"
+        )
+        r_body = subprocess.run(
+            [sys.executable, "-I", "map/_tools/impact.py", "src/pay.py", "--diff", "-"],
+            cwd=root,
+            input=body_diff,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert "gate: public — check signature/return/state/side effects in the diff" in r_body.stdout, r_body.stdout
+
+        # Verify budget.py works in `map/_tools/` layout from repo root
+        if (root / "map" / "_tools" / "budget.py").is_file():
+            r_bud = subprocess.run(
+                [sys.executable, "-I", "map/_tools/budget.py", "map/CONTEXT.md"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            assert r_bud.returncode == 0 and "tokens (heuristic" in r_bud.stdout, r_bud.stdout + r_bud.stderr
+
+        # 2. Original-format map (`entity:` + prose `**Hits:**` / `**Does not hit:**`, no `public:`)
+        leg_map = root / "legacy_map"
+        (leg_map / "objects").mkdir(parents=True)
+        (leg_map / "objects" / "order.md").write_text(
+            "---\ntype: object\nentity: order.py\n---\n\n# Order\n",
+            encoding="utf-8",
+        )
+        (leg_map / "objects" / "pay.md").write_text(
+            "---\ntype: object\ncluster: billing\nuniverse: live\nstatus: verified\nentity: pay.py\n---\n\n"
+            "# Pay\n\n## If you change this\n\n"
+            "- **Hits:** [Order](order.md)\n"
+            "  - `invoice.py`\n"
+            "- **Indirect hits (runtime / hidden):** payment webhook\n"
+            "- **Does not hit:** logger.py\n",
+            encoding="utf-8",
+        )
+        r_leg = subprocess.run(
+            [sys.executable, "-I", "map/_tools/impact.py", "pay.py", "--map", str(leg_map), "--root", str(root)],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert r_leg.returncode == 0, r_leg.stderr
+        assert "direct: 2 [invoice.py, order.py]" in r_leg.stdout, r_leg.stdout
+        assert "indirect: 1 [payment webhook]" in r_leg.stdout, r_leg.stdout
+        assert "does_not_hit: [logger.py]" in r_leg.stdout, r_leg.stdout
+        assert "gate: unknown (missing public: — check callers manually)" in r_leg.stdout, r_leg.stdout
+        assert "WARN:" in r_leg.stdout, r_leg.stdout
+
+    print("selftest: PASS (map/_tools layout, multiline+comments, diff-gate, legacy-hits+unknown-gate)")
+    return 0
+
+
 def main():
+    default_map, default_root = map_check.default_paths()
     parser = argparse.ArgumentParser(description="Show computed change impact for a file path or symbol.")
-    parser.add_argument("query", help="Repo-relative file path or symbol substring matching anchor:")
-    parser.add_argument("--map", dest="map_dir", default="map", help="Path to map directory (default: map)")
-    parser.add_argument("--root", default=".", help="Repository root (default: .)")
+    parser.add_argument("query", nargs="?", help="Repo-relative file path or symbol substring matching anchor:")
+    parser.add_argument("--map", dest="map_dir", default=str(default_map), help=f"Path to map directory (default: {default_map})")
+    parser.add_argument("--root", default=str(default_root), help=f"Repository root (default: {default_root})")
     parser.add_argument("--diff", dest="diff_src", default=None, help="Unified diff file path, or '-' for stdin")
+    parser.add_argument("--selftest", action="store_true", help="Run built-in smoke test and exit")
     args = parser.parse_args()
+
+    if args.selftest:
+        sys.exit(run_selftest())
+
+    if not args.query:
+        parser.error("the following arguments are required: query")
 
     map_dir = Path(args.map_dir)
     repo_root = Path(args.root)
@@ -118,12 +285,14 @@ def main():
 
     cards = map_check.find_cards(map_dir)
 
-    # Pre-compute reverse lookup: target_path -> sorted unique list of dependent source paths
+    # Pre-compute card link lookup and reverse lookup: target_path -> dependent source paths
+    card_targets_by_path = {}
     reverse_deps = {}
     for card_path, fm, body in cards:
         src_path, _ = map_check.resolve_card_target(fm)
         if not src_path:
             continue
+        card_targets_by_path[card_path.resolve()] = src_path
         deps = fm.get("depends_on") if isinstance(fm.get("depends_on"), list) else map_check.parse_legacy_depends(body)
         for d in deps:
             d = str(d).strip()
@@ -151,15 +320,36 @@ def main():
         diff_lines_by_file = parse_unified_diff_lines(diff_text)
 
     for card_path, fm, body in matches:
-        target_path, _ = map_check.resolve_card_target(fm)
+        target_path, is_legacy_entity = map_check.resolve_card_target(fm)
         anchor = str(fm.get("anchor", "")).strip()
-        is_public = bool(fm.get("public", False))
-        direct = sorted(reverse_deps.get(target_path, set()))
-        indirect = [str(i) for i in (fm.get("indirect_hits") if isinstance(fm.get("indirect_hits"), list) else [])]
-        does_not_hit = [str(x) for x in (fm.get("does_not_hit") if isinstance(fm.get("does_not_hit"), list) else [])]
+        legacy = map_check.parse_legacy_impact(
+            body,
+            card_path=card_path,
+            card_targets_by_path=card_targets_by_path,
+        )
+
+        direct_set = set(reverse_deps.get(target_path, set()))
+        direct_set.update(legacy["hits"])
+        direct = sorted(direct_set)
+
+        fm_indirect = fm.get("indirect_hits") if isinstance(fm.get("indirect_hits"), list) else []
+        indirect = merge_unique(fm_indirect, legacy["indirect_hits"])
+
+        fm_dnh = fm.get("does_not_hit") if isinstance(fm.get("does_not_hit"), list) else []
+        does_not_hit = merge_unique(fm_dnh, legacy["does_not_hit"])
+
         test_path = str(fm.get("test_path", "")).strip() or "none"
 
-        if is_public:
+        card_warnings = []
+        if is_legacy_entity or legacy["has_legacy_section"]:
+            card_warnings.append(
+                "legacy card format (entity:/prose Hits) — migrate to frontmatter (see references/system-map.md)"
+            )
+
+        if "public" not in fm:
+            gate = "unknown (missing public: — check callers manually)"
+            card_warnings.append("missing frontmatter `public:` field — gate is unknown")
+        elif bool(fm.get("public")):
             if diff_lines_by_file is not None:
                 touched = diff_lines_by_file.get(target_path, set())
                 sig_lines = signature_window_lines(anchor, repo_root / target_path)
@@ -180,6 +370,8 @@ def main():
         print(f"does_not_hit: {format_list(does_not_hit)}")
         print(f"gate: {gate}")
         print(f"test_path: {test_path}")
+        for w in card_warnings:
+            print(f"WARN: {w}")
         if len(matches) > 1:
             print("---")
 

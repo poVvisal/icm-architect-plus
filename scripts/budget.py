@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Estimate token load for a CONTEXT.md contract, its ## Inputs, and its ## References.
 
-Usage:
-    python -I _tools/budget.py <CONTEXT.md> [--root REPO_ROOT] [--limit 8000]
+Usage (from the repository root):
+    python -I map/_tools/budget.py <CONTEXT.md> [--root REPO_ROOT] [--limit 8000]
 
 Path resolution (matching links.py):
   - Resolves every backticked path under `## Inputs` and `## References` relative to

@@ -14,7 +14,7 @@ jobs:
   check-upstream:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout cm-architect-plus
+      - name: Checkout icm-architect-plus
         uses: actions/checkout@v4
 
       - name: Check upstream commits

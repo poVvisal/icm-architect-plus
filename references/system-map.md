@@ -58,7 +58,7 @@ On a code-heavy tree, an AST graph tool (e.g. `graphify extract --code-only`: lo
 
 ### 1 — Catalog
 
-Write `AGENTS.md`, `CONTEXT.md`, the schema, templates, and a stub card (frontmatter only, `status: stub`) for every noun you will not fill yet. Run `python -I _tools/index.py objects/<cluster>` for each cluster. Wire one routing row from the subject's existing entry file. Walk: "where do I go to understand X?" lands in two hops.
+Write `AGENTS.md`, `CONTEXT.md`, the schema, templates, and a stub card (frontmatter only, `status: stub`) for every noun you will not fill yet. Run `python -I map/_tools/index.py map/objects/<cluster>` from the repo root for each cluster. Wire one routing row from the subject's existing entry file. Walk: "where do I go to understand X?" lands in two hops.
 
 ### 2 — Nouns (objects)
 
@@ -74,13 +74,23 @@ All card paths are **repo-root relative**. Frontmatter `path:` is the single sou
 
 **Source of truth**
 
-- Code: store `path`, `anchor`, `public`, `depends_on`, `indirect_hits`, `does_not_hit`, `test_path`, and `last_verified` in YAML frontmatter (see `assets/templates/object.md`). Multiple cards may share one source file (e.g. two classes in one file). New cards use frontmatter; compat mode in `map_check.py` is for unmigrated maps only.
+- Code: store `path`, `anchor`, `public`, `depends_on`, `indirect_hits`, `does_not_hit`, `test_path`, and `last_verified` in YAML frontmatter (see `assets/templates/object.md`). Multiple cards may share one source file (e.g. two classes in one file). New cards use frontmatter; legacy `entity:` / prose-edge cards fail `map_check.py` by default unless `--allow-legacy` is passed.
 - `public: true` means: **exported symbol, API route, shared type, or anything used outside the module's own tests.**
 - **One home per fact:** store ONLY `depends_on:` in frontmatter; reverse `hits` are computed live by `impact.py` (no duplicated `hits:` list or parity check needed). `indirect_hits` and `does_not_hit` capture what `depends_on:` cannot: runtime links and obvious-but-wrong neighbors.
 - Markdown / mixed: the file that owns the fact. Cite path. If two notes disagree, pick one home and link.
 - If a comment and the code disagree, the code wins and the card says so.
 
-`status: verified` only with `last_verified` (updated after editing the mapped unit), a branch or commit, and a resolving `anchor`. `stale` is allowed. A confident wrong date is not. After regenerating `_index.md`, re-run `python -I _tools/map_check.py` (writes `map/check.md`; pass `--strict` to fail on legacy prose-edge cards).
+`status: verified` only with `last_verified` (updated after editing the mapped unit), a branch or commit, and a resolving `anchor`. `stale` is allowed. A confident wrong date is not. After regenerating `_index.md`, run `python -I map/_tools/map_check.py` from the repo root (writes `map/check.md`; fails by default on unmigrated legacy cards unless `--allow-legacy` is passed).
+
+## Migrating original-format maps
+
+Original `icm-architect` cards store `entity:` in frontmatter and prose `**Hits:**` / `**Does not hit:**` under `## If you change this`. Because `depends_on:` reverses the arrow direction, convert carefully:
+
+1. Rename `entity:` to `path:`, add YAML-quoted `anchor:`, explicit `public: true|false`, `depends_on: []`, `indirect_hits: []`, `does_not_hit: []`, `test_path: ""`, and `last_verified: YYYY-MM-DD`.
+2. **Flip `Hits` to `depends_on`:** for each `Hits` entry `B` on card `A`, add `A`'s path to **`B`'s `depends_on`** (not `B` to `A`'s).
+3. If `B` has no card, or the hit isn't a code dependency (events, DI, webhooks, config/env, DB migrations), put it in **`A`'s `indirect_hits`**.
+4. Move `Does not hit` to **`A`'s `does_not_hit`**.
+5. Remove the legacy prose `## If you change this` / `## Depends on` sections, then verify with `python -I map/_tools/map_check.py` from the repo root.
 
 ## Per-stack smallest check
 
@@ -105,17 +115,19 @@ For repos too large to map in one pass:
 
 ## Frontmatter query cheat-sheet
 
+Run from the repository root:
+
 ```bash
-# Who depends on X (reverse lookup)
-rg -l "depends_on:.*X" --glob '*.md'
-# What X depends on
-rg -n "^depends_on:" <card.md>
+# Who depends on X (reverse lookup; rg misses multi-line YAML lists)
+python -I map/_tools/impact.py <path>
+# What X depends on (handles inline, multi-line, inline comments, and CRLF)
+rg -U '^depends_on:.*(\n[ \t]*-[ \t].*)*' <card.md>
 # Public surfaces
-rg -l "^public: true" --glob '*.md'
+rg -l '^public: true' map/objects/ --glob '*.md'
 # Unverified cards
-rg -L "^last_verified:" --glob '*.md'
+rg --files-without-match '^last_verified:' map/objects/ --glob '*.md'
 # Cards with tests
-rg -l "^test_path: ".+"" --glob '*.md'
+rg -l '^test_path: \x22?[^\x22 #]' map/objects/ --glob '*.md'
 ```
 
 Re-verify load-bearing claims against source before calling the slice done. Do not paste an audit report into a card.

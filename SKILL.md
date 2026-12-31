@@ -1,10 +1,10 @@
 ---
-name: cm-architect-plus
+name: icm-architect-plus
 description: Design a process, idea or body of knowledge into an ICM (Interpretable Context Methodology) workspace, where folder structure is the agent architecture, or restructure an existing folder, repo or vault into one. Use for "make this an ICM", "ICM this", "build me a workspace", "structure this for agents", "map this repo", "audit this folder", "what would a change hit", a second brain, team brain or context map, or turning transcripts and research into material for lectures, scripts or docs.
 license: MIT
 ---
 
-# CM Architect Plus
+# ICM Architect Plus
 
 Build workspaces where the folder structure does the orchestration. One agent, reading the right files at the right moment, replaces a multi-agent framework: numbered folders carry sequencing, hierarchy carries context scoping, plain markdown files carry state. A person can open any folder and see what state the system is in, because state is just files. The routing files are the catalog: small and stable, they point at the shelves where the content lives.
 
@@ -123,8 +123,8 @@ Then run the form's own checks, in its reference. If a step fails, fix the struc
 
 ## Audit a change (diff-scoped)
 
-Given a PR or `git diff --name-only`:
-1. Run `python -I _tools/impact.py <path> --diff -` (piping `git diff` via stdin, or pass `--diff <unified-diff-file>`) for each changed path.
+Given a PR or `git diff --name-only`, run from the repository root:
+1. Run `python -I map/_tools/impact.py <path> --diff -` (piping `git diff` via stdin, or pass `--diff <unified-diff-file>`) for each changed path.
 2. Read only the returned cards, changed slices, and imports (see `references/core.md`).
 3. On rename, update `anchor`, `last_verified`, and every affected `depends_on` entry in the same change.
-4. Run `python -I _tools/map_check.py` after updating cards and record `pass` or `fail: <reason>` in `check.md`.
+4. Run `python -I map/_tools/map_check.py` after updating cards and record `pass` or `fail: <reason>` in `map/check.md`.

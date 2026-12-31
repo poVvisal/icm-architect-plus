@@ -1,4 +1,4 @@
-# cm-architect-plus
+# icm-architect-plus
 
 A customized fork of [`RinDig/icm-architect`](https://github.com/RinDig/icm-architect) tuned for real-world codebases and token-efficient agentic workflows.
 
@@ -6,23 +6,23 @@ It builds and restructures **ICM (Interpretable Context Methodology)** workspace
 
 It follows the open [Agent Skills](https://agentskills.io) format, so it works in Codex, Gemini CLI, Hermes Agent, Claude Code, Cursor, GitHub Copilot, and any agent that reads `SKILL.md`.
 
-## What's improved in `cm-architect-plus`
+## What's improved in `icm-architect-plus`
 
 - **Pure invariants + separate code-reading rules** (`SKILL.md`, `references/core.md`): keeps the ten invariants clean with a one-line pointer to the current 3-tier read rule in `references/core.md` (including an escape hatch for cohesive large files, `rg` defaults with safe excludes, and an imports discovery one-liner).
 - **Frontmatter graph on object cards** (`assets/templates/object.md`): stores `path`, YAML-quoted `anchor`, `public`, `depends_on`, `indirect_hits`, `does_not_hit`, `test_path`, and `last_verified` (reverse hits are computed live — no duplicated `hits:` list) in YAML frontmatter (one home per fact; body prose is strictly for the *why*).
-- **Automated validation (`scripts/map_check.py`)**: checks card `path:` existence, `anchor:` resolution, edge resolution, multi-card-per-file support, empty-map failure, legacy `entity:` compat, optional `--strict` mode for legacy prose cards, `--stale-days 90` and missing `test_path` warnings, and `--selftest`. Writes `check.md` on disk.
-- **Impact query (`scripts/impact.py`)**: queries direct hits, indirect hits, public gate (with optional `--diff <unified-diff-file|->` anchor-overlap check), and `test_path` by path or symbol.
-- **Token budget estimator (`scripts/budget.py`)**: estimates `CONTEXT.md` + `## Inputs` + `## References` with ROOT safety (`~N tokens (heuristic — code may run higher)`).
-- **Workflow & rebase clarity** (`references/system-map.md`, `assets/templates/stage-CONTEXT.md`, `FORK.md`): per-stack smallest-check table, Bootstrap mode, `## Audit a change` recipe, frontmatter query cheat-sheet, handoff stop gate, and upstream delta manifest.
+- **Automated validation (`scripts/map_check.py`)**: runs from the repo root as `python -I map/_tools/map_check.py` (auto-detecting `map/` and repo root). Checks card `path:` existence, `anchor:` resolution, edge resolution, multi-card-per-file support, empty-map failure, default fail on unmigrated legacy `entity:` / prose `Hits:` cards (with `--allow-legacy` opt-in), `--stale-days 90`, `test_path` warnings, and `--selftest`. Writes `map/check.md` on disk.
+- **Impact query (`scripts/impact.py`)**: runs from the repo root as `python -I map/_tools/impact.py <path>`. Computes direct reverse hits from `depends_on:`, parses legacy `**Hits:**` / `**Does not hit:**` with warnings (and flags `gate: unknown` if `public:` is omitted), supports `--diff <unified-diff-file|->` multi-line signature escalation, `test_path`, and `--selftest`.
+- **Token budget estimator (`scripts/budget.py`)**: runs as `python -I map/_tools/budget.py <CONTEXT.md>` to estimate `CONTEXT.md` + `## Inputs` + `## References` with ROOT safety (`~N tokens (heuristic — code may run higher)`).
+- **Workflow & rebase clarity** (`references/system-map.md`, `assets/templates/stage-CONTEXT.md`, `FORK.md`): per-stack smallest-check table, Bootstrap mode, original-format migration guide, `## Audit a change` recipe, frontmatter query cheat-sheet, handoff stop gate, and upstream delta manifest.
 
 ## Install
 
-Keep the folder named `cm-architect-plus` (a skill's `name` must match its folder).
+Keep the folder named `icm-architect-plus` (a skill's `name` must match its folder).
 
-| Agent | Put the `cm-architect-plus/` folder in |
+| Agent | Put the `icm-architect-plus/` folder in |
 |---|---|
 | Codex | `~/.agents/skills/` (all projects) or `.agents/skills/` in a repo |
-| Gemini CLI | `~/.gemini/skills/` or `~/.agents/skills/`, or install with `gemini skills install https://github.com/poVvisal/cm-architect-plus.git` |
+| Gemini CLI | `~/.gemini/skills/` or `~/.agents/skills/`, or install with `gemini skills install https://github.com/poVvisal/icm-architect-plus.git` |
 | Hermes Agent | `~/.hermes/skills/`, or list `~/.agents/skills` under `skills.external_dirs` |
 | Claude Code | `~/.claude/skills/` or `.claude/skills/` in a project |
 | Claude apps | Zip the folder (folder itself as zip root) and upload under Customize → Skills |
